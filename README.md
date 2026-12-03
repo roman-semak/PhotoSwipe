@@ -10,6 +10,8 @@
 
 Нативний SwiftUI + PhotoKit, без сторонніх залежностей і без платного Apple Developer акаунта.
 
+**Як користуватись:** покроковий посібник з усіма функціями, клавішами й готовими сценаріями — [docs/USAGE.md](docs/USAGE.md).
+
 ## Можливості
 
 - Перегляд фото, відео й Live Photos з передзавантаженням: наступні кадри вантажаться з iCloud, поки ти дивишся поточний.
@@ -94,6 +96,27 @@ sudo xcode-select -s /Applications/Xcode.app
 sudo xcodebuild -license accept
 xcodebuild -runFirstLaunch
 ```
+
+## Встановлення без Xcode
+
+Xcode потрібен лише один раз, щоб зібрати застосунок. Зібраний `PhotoSwipe.app` працює як звичайна програма: його можна покласти в `/Applications` і запускати з Launchpad або Spotlight.
+
+```sh
+xcodegen generate
+xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Release -derivedDataPath build build
+cp -R build/Build/Products/Release/PhotoSwipe.app /Applications/
+```
+
+Застосунок не оновлюється сам: після змін у коді збери його й скопіюй знову. Під час першого запуску з `/Applications` macOS може ще раз запитати доступ до Photos, бо в цієї копії інший локальний підпис.
+
+### На іншому Маку
+
+Готовий `PhotoSwipe.app` можна передати на інший Мак з macOS 14 або новішою, наприклад заархівувавши його в zip. Застосунок підписаний лише локально, без Developer ID, тож Gatekeeper заблокує його з повідомленням, що розробника не перевірено. Щоб відкрити:
+
+- System Settings → Privacy & Security → **«Open Anyway»** після першої спроби запуску;
+- або в терміналі: `xattr -dr com.apple.quarantine /Applications/PhotoSwipe.app`.
+
+Щоб застосунок відкривався без цих кроків, потрібні акаунт Apple Developer, підпис Developer ID, Hardened Runtime і нотаризація.
 
 ## Тести
 
