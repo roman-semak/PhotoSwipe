@@ -33,6 +33,9 @@ struct ReviewView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { isFocused = true }
+                if !model.isPreparing, model.index != nil {
+                    FilmstripView(model: model)
+                }
                 StatusBar(model: model)
             }
             .focusable()

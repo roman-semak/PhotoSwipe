@@ -295,6 +295,46 @@ final class ReviewModel {
         }
     }
 
+    // MARK: - Стрічка превʼю
+
+    struct FilmstripItem: Identifiable {
+        let id: String
+        let position: Int
+        let asset: PHAsset
+        let decision: Decision?
+    }
+
+    /// Скільки сусідів з кожного боку готувати для стрічки (вигляд показує, скільки влізе).
+    static let filmstripRadius = 15
+    /// Сусіди поточного кадру в порядку показу, разом з уже оціненими.
+    private(set) var filmstrip: [FilmstripItem] = []
+
+    /// Клік по мініатюрі: показати цей кадр (навіть якщо він уже оцінений).
+    func jump(to position: Int) {
+        guard position >= 0, position < count, position != index else { return }
+        index = position
+        show()
+    }
+
+    private func refreshFilmstrip(around index: Int?) {
+        guard let index else {
+            filmstrip = []
+            return
+        }
+        let lower = max(0, index - Self.filmstripRadius)
+        let upper = min(count - 1, index + Self.filmstripRadius)
+        guard lower <= upper else {
+            filmstrip = []
+            return
+        }
+        filmstrip = (lower...upper).compactMap { position in
+            asset(at: position).map {
+                FilmstripItem(id: $0.localIdentifier, position: position, asset: $0,
+                              decision: store.decision(for: $0.localIdentifier))
+            }
+        }
+    }
+
     // MARK: - Серії схожих кадрів
 
     struct SeriesItem: Identifiable {
@@ -485,6 +525,7 @@ final class ReviewModel {
         adjustCounters(removing: previous, adding: keep)
         queueItems.removeAll { $0.id == id }
         if currentAsset?.localIdentifier == id { currentDecision = keep }
+        refreshFilmstrip(around: index)
     }
 
     /// Кнопка «Видалити N елементів». У сухому прогоні нічого не змінює, лише звітує.
@@ -716,6 +757,7 @@ final class ReviewModel {
             currentAsset = nil
             currentDecision = nil
             series = []
+            refreshFilmstrip(around: nil)
             refreshInfo()
             loader.cacheWindow([])
             return
@@ -725,6 +767,7 @@ final class ReviewModel {
         currentAsset = asset
         currentDecision = store.decision(for: id)
         series = detectSeries(around: index)
+        refreshFilmstrip(around: index)
         refreshInfo()
         requestedAt = .now
 
