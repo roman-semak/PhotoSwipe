@@ -42,7 +42,7 @@ struct ReviewView: View {
             .focusEffectDisabled()
             .focused($isFocused)
             .onAppear { isFocused = true }
-            .onKeyPress(phases: .down) { press in handle(press) }
+            .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
             .toolbar {
                 Button {
                     model.openQueue()
@@ -66,42 +66,46 @@ struct ReviewView: View {
         .task(id: model.library.version) { await model.rebuild() }
     }
 
-    /// Лише натискання (без автоповтору), щоб утримана клавіша не прийняла десятки рішень.
+    /// ← → гортають (з автоповтором). Рішення — лише натискання без автоповтору,
+    /// щоб утримана клавіша не прийняла десятки рішень.
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
-        if press.key == .space {
+        let shift = press.modifiers.contains(.shift)
+
+        switch press.key {
+        case .leftArrow where !shift:
+            model.previous()
+            return .handled
+        case .rightArrow where !shift:
+            model.next()
+            return .handled
+        default:
+            break
+        }
+        guard press.phase == .down else { return .ignored }
+
+        switch press.key {
+        case .upArrow:
+            model.decide(shift ? .favorite : .keep)
+            return .handled
+        case .downArrow:
+            model.decide(shift ? .skip : .delete)
+            return .handled
+        case .space:
             model.togglePlayback()
             return .handled
-        }
-        if ["i", "ш"].contains(press.characters.lowercased()) {
-            model.toggleInfo()
-            return .handled
-        }
-        if ["b", "и"].contains(press.characters.lowercased()) {
-            model.openSeries()
-            return .handled
-        }
-        guard let kind = Self.decision(for: press) else { return .ignored }
-        model.decide(kind)
-        return .handled
-    }
-
-    /// Стрілки або літери; літери також у кириличній розкладці (та сама фізична клавіша).
-    private static func decision(for press: KeyPress) -> Decision.Kind? {
-        switch press.key {
-        case .leftArrow: return .delete
-        case .rightArrow: return .keep
-        case .upArrow: return .favorite
-        case .downArrow: return .skip
-        default: break
+        default:
+            break
         }
         switch press.characters.lowercased() {
-        case "d", "в": return .delete
-        case "k", "л": return .keep
-        case "f", "а": return .favorite
-        case "s", "і", "ы": return .skip
-        default: return nil
+        case "i", "ш":
+            model.toggleInfo()
+        case "b", "и":
+            model.openSeries()
+        default:
+            return .ignored
         }
+        return .handled
     }
 }
 
@@ -121,7 +125,7 @@ private struct StatusBar: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text("← видалити · → залишити · ↑ обране · ↓ відкласти · ⌘Z скасувати · пробіл відтворити · I інфо · B серія · ⌘⌫ черга")
+            Text("← → гортати · ↑ залишити · ↓ у чергу · ⇧↑ обране · ⇧↓ відкласти · ⌘Z · пробіл відтворити · I інфо · B серія · ⌘⌫ черга")
                 .lineLimit(1)
                 .truncationMode(.head)
         }

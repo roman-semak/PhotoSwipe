@@ -55,6 +55,8 @@ final class ReviewModel {
     @ObservationIgnored private let log = Logger(subsystem: "local.photoswipe.PhotoSwipe", category: "perf")
     /// Відкладені до цього моменту повертаються в другому проході; відкладені знову — вже ні.
     @ObservationIgnored private let roundStart = Date.now
+    /// Оцінені в цьому сеансі: лишаються доступними для гортання ← →, навіть коли переглянуті приховано.
+    @ObservationIgnored private var sessionDecided: Set<String> = []
 
     // Знімок вибірки, з яким узгоджені order/ids. Міняється разом з ними в rebuild().
     @ObservationIgnored private var assets: PHFetchResult<PHAsset>?
@@ -175,7 +177,7 @@ final class ReviewModel {
         refreshQueue()
         builtFilter = targetFilter
 
-        if let previousId, let position = positionById[previousId], isVisible(position) {
+        if let previousId, let position = positionById[previousId], isBrowsable(position) {
             index = position
         } else if let previousPosition {
             index = nextVisible(from: min(previousPosition, max(count - 1, 0)))
@@ -251,6 +253,9 @@ final class ReviewModel {
         }
         save { try store.write(decisions.map { ($0.0.assetId, $0.0) }) }
 
+        for (decision, _) in decisions { sessionDecided.insert(decision.assetId) }
+        decisionsVersion += 1
+
         undoStack.append(UndoEntry(changes: undoChanges, focusId: focusId))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
     }
@@ -266,6 +271,7 @@ final class ReviewModel {
             }
         }
         save { try store.write(entry.changes.map { ($0.assetId, $0.previous) }) }
+        decisionsVersion += 1
 
         // Фото могло випасти з фільтра або зникнути з бібліотеки — тоді рішення все одно відкочено.
         if let position = positionById[entry.focusId] {
@@ -297,17 +303,17 @@ final class ReviewModel {
 
     // MARK: - Стрічка превʼю
 
-    struct FilmstripItem: Identifiable {
+    /// Місце в стрічці: лише позиція й ідентифікатор; PHAsset і мініатюру комірка бере сама, коли зʼявляється.
+    struct FilmstripEntry: Identifiable {
         let id: String
         let position: Int
-        let asset: PHAsset
-        let decision: Decision?
     }
 
-    /// Скільки сусідів з кожного боку готувати для стрічки (вигляд показує, скільки влізе).
-    static let filmstripRadius = 15
-    /// Сусіди поточного кадру в порядку показу, разом з уже оціненими.
-    private(set) var filmstrip: [FilmstripItem] = []
+    /// Скільки сусідів з кожного боку тримати в стрічці (її можна прокрутити в межах цього вікна).
+    static let filmstripRadius = 200
+    private(set) var filmstrip: [FilmstripEntry] = []
+    /// Збільшується після кожної зміни рішень, щоб комірки стрічки оновили позначки.
+    private(set) var decisionsVersion = 0
 
     /// Клік по мініатюрі: показати цей кадр (навіть якщо він уже оцінений).
     func jump(to position: Int) {
@@ -316,23 +322,18 @@ final class ReviewModel {
         show()
     }
 
+    func filmstripAsset(at position: Int) -> PHAsset? { asset(at: position) }
+
+    func decision(forAssetId id: String) -> Decision? { store.decision(for: id) }
+
     private func refreshFilmstrip(around index: Int?) {
-        guard let index else {
+        guard let index, count > 0 else {
             filmstrip = []
             return
         }
         let lower = max(0, index - Self.filmstripRadius)
         let upper = min(count - 1, index + Self.filmstripRadius)
-        guard lower <= upper else {
-            filmstrip = []
-            return
-        }
-        filmstrip = (lower...upper).compactMap { position in
-            asset(at: position).map {
-                FilmstripItem(id: $0.localIdentifier, position: position, asset: $0,
-                              decision: store.decision(for: $0.localIdentifier))
-            }
-        }
+        filmstrip = (lower...upper).map { FilmstripEntry(id: ids[$0], position: $0) }
     }
 
     // MARK: - Серії схожих кадрів
@@ -522,6 +523,7 @@ final class ReviewModel {
         let previous = store.decision(for: id)
         let keep = Decision(assetId: id, kind: .keep, decidedAt: .now)
         save { try store.set(keep) }
+        decisionsVersion += 1
         adjustCounters(removing: previous, adding: keep)
         queueItems.removeAll { $0.id == id }
         if currentAsset?.localIdentifier == id { currentDecision = keep }
@@ -622,6 +624,33 @@ final class ReviewModel {
     private func isDeferred(_ position: Int) -> Bool {
         guard let decision = store.decision(for: ids[position]) else { return false }
         return decision.kind == .skip && decision.decidedAt < roundStart
+    }
+
+    /// Що можна гортати ← →: те, що показав би перегляд, плюс оцінене в цьому сеансі.
+    private func isBrowsable(_ position: Int) -> Bool {
+        isVisible(position) || sessionDecided.contains(ids[position])
+    }
+
+    /// →: наступний кадр без рішення. Якщо далі нічого — по колу до непереглянутих чи відкладених.
+    func next() {
+        guard !ids.isEmpty, let index else { return }
+        if let p = (index + 1..<ids.count).first(where: isBrowsable) {
+            self.index = p
+        } else if let p = nextVisible(from: index + 1), p != index {
+            self.index = p
+        } else {
+            return
+        }
+        show()
+    }
+
+    /// ←: попередній кадр без рішення (зокрема щойно оцінений, щоб переглянути чи змінити рішення).
+    func previous() {
+        guard !ids.isEmpty else { return }
+        let start = index ?? ids.count
+        guard let p = (0..<start).last(where: isBrowsable) else { return }
+        index = p
+        show()
     }
 
     private func isVisible(_ position: Int) -> Bool {

@@ -93,7 +93,7 @@ private struct DecisionBadge: View {
     var body: some View {
         Label(kind.title, systemImage: kind.icon)
             .font(.callout.weight(.medium))
-            .foregroundStyle(kind == .delete ? .red : .primary)
+            .foregroundStyle(kind.color)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial, in: Capsule())
