@@ -98,13 +98,13 @@ final class ImageLoader {
         onProgress: @escaping @MainActor (Double) -> Void,
         onDelivery: @escaping @MainActor (Result<Delivery, LoadError>) -> Void
     ) -> PHImageRequestID {
-        options.progressHandler = { progress, _, _, _ in
+        options.progressHandler = { @Sendable progress, _, _, _ in
             Task { @MainActor in onProgress(progress) }
         }
 
         return manager.requestImage(
             for: asset, targetSize: targetSize, contentMode: .aspectFit, options: options
-        ) { image, info in
+        ) { @Sendable image, info in
             let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
             if cancelled { return }
             let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
@@ -143,7 +143,7 @@ final class ImageLoader {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .automatic
-        return manager.requestPlayerItem(forVideo: asset, options: options) { item, _ in
+        return manager.requestPlayerItem(forVideo: asset, options: options) { @Sendable item, _ in
             let box = Unchecked(value: item)
             Self.onMain { onItem(box.value) }
         }
@@ -160,7 +160,7 @@ final class ImageLoader {
         options.deliveryMode = .highQualityFormat
         return manager.requestLivePhoto(
             for: asset, targetSize: Self.targetSize, contentMode: .aspectFit, options: options
-        ) { livePhoto, info in
+        ) { @Sendable livePhoto, info in
             if (info?[PHImageCancelledKey] as? Bool) == true { return }
             let box = Unchecked(value: livePhoto)
             Self.onMain { onLivePhoto(box.value) }
@@ -172,7 +172,7 @@ final class ImageLoader {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = false
         options.deliveryMode = .fastFormat
-        manager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+        manager.requestAVAsset(forVideo: asset, options: options) { @Sendable avAsset, _, _ in
             let box = Unchecked(value: avAsset)
             Self.onMain { onAsset(box.value) }
         }
@@ -215,7 +215,7 @@ final class ImageLoader {
         return thumbnails.requestImage(
             for: asset, targetSize: CGSize(width: side, height: side),
             contentMode: .aspectFill, options: options
-        ) { image, _ in
+        ) { @Sendable image, _ in
             guard let image else { return }
             let box = Unchecked(value: image)
             Self.onMain { onImage(box.value) }

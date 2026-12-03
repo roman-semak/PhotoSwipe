@@ -14,7 +14,7 @@ final class ChangeService {
     /// Ставить або знімає «обране». Елемент шукається за localIdentifier всередині транзакції,
     /// тож у неї передається лише рядок.
     func setFavorite(assetId: String, _ isFavorite: Bool) async throws {
-        try await PHPhotoLibrary.shared().performChanges {
+        try await PHPhotoLibrary.shared().performChanges { @Sendable in
             guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject else {
                 return
             }
@@ -42,7 +42,7 @@ final class ChangeService {
         }
         if album == nil {
             var createdId: String?
-            try await PHPhotoLibrary.shared().performChanges {
+            try await PHPhotoLibrary.shared().performChanges { @Sendable in
                 let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: AlbumSync.albumTitle)
                 createdId = request.placeholderForCreatedAssetCollection.localIdentifier
             }
@@ -63,7 +63,7 @@ final class ChangeService {
         let (add, remove) = AlbumSync.diff(current: current, wanted: present)
         if !add.isEmpty || !remove.isEmpty {
             let albumId = album.localIdentifier
-            try await PHPhotoLibrary.shared().performChanges {
+            try await PHPhotoLibrary.shared().performChanges { @Sendable in
                 guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil).firstObject,
                       let request = PHAssetCollectionChangeRequest(for: album) else { return }
                 if !add.isEmpty {
@@ -94,7 +94,7 @@ final class ChangeService {
 
         guard !dryRun, !found.isEmpty else { return report }
 
-        try await PHPhotoLibrary.shared().performChanges {
+        try await PHPhotoLibrary.shared().performChanges { @Sendable in
             let assets = PHAsset.fetchAssets(withLocalIdentifiers: found, options: nil)
             PHAssetChangeRequest.deleteAssets(assets)
         }
