@@ -108,12 +108,30 @@ xcodebuild -runFirstLaunch
 Xcode потрібен лише один раз, щоб зібрати застосунок. Зібраний `PhotoSwipe.app` працює як звичайна програма: його можна покласти в `/Applications` і запускати з Launchpad або Spotlight.
 
 ```sh
+./scripts/install.sh
+```
+
+Скрипт генерує проєкт, збирає Release у `build.noindex`, закриває запущений PhotoSwipe, замінює копію в `/Applications` і відкриває її. Щоб не відкривати застосунок після встановлення, додай `--no-open`. Якщо збірка не вдалася, скрипт покаже помилки, а повний лог збереже в `build.noindex/install-build.log`.
+
+Те саме вручну:
+
+```sh
 xcodegen generate
 xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Release -derivedDataPath build.noindex build
 cp -R build.noindex/Build/Products/Release/PhotoSwipe.app /Applications/
 ```
 
-Застосунок не оновлюється сам: після змін у коді збери його й скопіюй знову. Під час першого запуску з `/Applications` macOS може ще раз запитати доступ до Photos, бо в цієї копії інший локальний підпис.
+Застосунок не оновлюється сам: після змін у коді запусти скрипт ще раз. Під час першого запуску з `/Applications` macOS може ще раз запитати доступ до Photos, бо в цієї копії інший локальний підпис.
+
+### Автоматично під час push
+
+Hook `.githooks/pre-push` запускає `./scripts/install.sh --no-open` перед кожним `git push`. Якщо збірка не вдалася, push скасовується. Hook збирає робочу копію, тобто разом із незакоміченими змінами, і закриває запущений PhotoSwipe. Увімкнути один раз після клонування:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Пропустити збірку для одного push: `git push --no-verify`.
 
 ### На іншому Маку
 
