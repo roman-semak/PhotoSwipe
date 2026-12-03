@@ -57,6 +57,9 @@ struct ReviewView: View {
         .sheet(isPresented: $model.isQueuePresented, onDismiss: { isFocused = true }) {
             QueueView()
         }
+        .sheet(isPresented: $model.isSeriesPresented, onDismiss: { isFocused = true }) {
+            SeriesView()
+        }
         .task(id: model.library.version) { await model.rebuild() }
     }
 
@@ -69,6 +72,10 @@ struct ReviewView: View {
         }
         if ["i", "ш"].contains(press.characters.lowercased()) {
             model.toggleInfo()
+            return .handled
+        }
+        if ["b", "и"].contains(press.characters.lowercased()) {
+            model.openSeries()
             return .handled
         }
         guard let kind = Self.decision(for: press) else { return .ignored }
@@ -111,7 +118,7 @@ private struct StatusBar: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text("← видалити · → залишити · ↑ обране · ↓ пропустити · ⌘Z скасувати · пробіл відтворити · I інфо · ⌘⌫ черга")
+            Text("← видалити · → залишити · ↑ обране · ↓ відкласти · ⌘Z скасувати · пробіл відтворити · I інфо · B серія · ⌘⌫ черга")
                 .lineLimit(1)
                 .truncationMode(.head)
         }
@@ -122,9 +129,10 @@ private struct StatusBar: View {
         .background(.bar)
     }
 
-    /// «Переглянуто 3 210 із 17 332 · у черзі 412 (18,4 ГБ)»
+    /// «Переглянуто 3 210 із 17 332 · відкладено 25 · у черзі 412 (18,4 ГБ)»
     private var progressText: String {
         let bytes = model.queueBytes.formatted(.byteCount(style: .file))
-        return "Переглянуто \(model.reviewedCount.formatted()) із \(model.count.formatted()) · у черзі \(model.queueCount.formatted()) (\(bytes))"
+        let deferred = model.deferredCount > 0 ? " · відкладено \(model.deferredCount.formatted())" : ""
+        return "Переглянуто \(model.reviewedCount.formatted()) із \(model.count.formatted())\(deferred) · у черзі \(model.queueCount.formatted()) (\(bytes))"
     }
 }

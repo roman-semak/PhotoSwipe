@@ -55,11 +55,59 @@ struct FilterSidebar: View {
                 }
             }
 
+            Section("Розмір і тривалість") {
+                Picker("Розмір від", selection: $model.filter.minBytes) {
+                    Text("Будь-який").tag(Int64?.none)
+                    ForEach(FilterState.minBytesPresets, id: \.self) { bytes in
+                        Text(bytes.formatted(.byteCount(style: .file))).tag(Int64?.some(bytes))
+                    }
+                }
+                Picker("Тривалість від", selection: $model.filter.minDuration) {
+                    Text("Будь-яка").tag(Double?.none)
+                    ForEach(FilterState.minDurationPresets, id: \.self) { seconds in
+                        Text(FilterState.formatDuration(seconds)).tag(Double?.some(seconds))
+                    }
+                }
+                if model.filter.minDuration != nil, model.filter.kind != .videos {
+                    Text("Тривалість є лише у відео, тож фото не показуються.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section {
                 Toggle("Приховати переглянуті", isOn: $model.hideReviewed)
             }
+
+            Section("Масова дія") {
+                Button {
+                    model.prepareBulkQueue()
+                } label: {
+                    Label("Усе з фільтра в чергу…", systemImage: "trash.square")
+                }
+                .disabled(model.isPreparing || model.isBulkWorking || model.count == 0)
+                if model.isBulkWorking {
+                    ProgressView("Рахую розміри…").controlSize(.small)
+                }
+                Text("Додає непереглянуті й відкладені з поточного фільтра. Рішення «залишити» й «обране» не змінюються; ⌘Z скасовує все разом.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            "Додати \(model.bulkCandidateCount.formatted()) елементів у чергу на видалення?",
+            isPresented: $model.isBulkConfirmPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Додати в чергу (\(model.bulkCandidateCount.formatted()))", role: .destructive) {
+                Task { await model.queueAllInFilter() }
+            }
+            .disabled(model.bulkCandidateCount == 0)
+            Button("Скасувати", role: .cancel) {}
+        } message: {
+            Text("Фільтр: \(model.filter.summary).\nНічого не видаляється одразу: після додавання відкриється черга, де можна переглянути сітку й повернути зайве кліком.")
+        }
     }
 
     // MARK: - Привʼязки періоду

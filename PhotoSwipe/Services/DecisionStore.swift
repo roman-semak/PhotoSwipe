@@ -50,9 +50,14 @@ final class DecisionStore {
 
     /// Прибирає рішення для багатьох елементів одним записом (після видалення черги).
     func clear(_ ids: [String]) throws {
-        guard !ids.isEmpty else { return }
-        for id in ids { decisions[id] = nil }
-        try append(ids.map { Entry(id: $0, decision: nil) })
+        try write(ids.map { ($0, nil) })
+    }
+
+    /// Пакетна зміна одним записом: `decision == nil` прибирає рішення.
+    func write(_ changes: [(id: String, decision: Decision?)]) throws {
+        guard !changes.isEmpty else { return }
+        for change in changes { decisions[change.id] = change.decision }
+        try append(changes.map { Entry(id: $0.id, decision: $0.decision) })
     }
 
     // MARK: - Диск

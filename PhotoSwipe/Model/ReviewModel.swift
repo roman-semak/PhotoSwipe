@@ -5,8 +5,8 @@ import Observation
 import os
 import Photos
 
-/// Стан перегляду: поточний елемент, рішення, лічильники, undo, черга, фільтр,
-/// відтворення відео й Live Photo і передзавантаження.
+/// Стан перегляду: поточний елемент, рішення, лічильники, undo, черга, фільтр, серії,
+/// масові дії, відтворення відео й Live Photo і передзавантаження.
 @MainActor
 @Observable
 final class ReviewModel {
@@ -14,14 +14,24 @@ final class ReviewModel {
     static let preloadAhead = 10
     static let preloadBehind = 3
     static let undoLimit = 500
+    /// Кадри, зняті з проміжком не більше за цей, вважаються однією серією.
+    static let seriesGap: TimeInterval = 3
+    static let seriesLimit = 40
     private static let filterDefaultsKey = "filter"
 
+    /// Одна дія користувача для ⌘Z: одне рішення, серія або масова дія.
     private struct UndoEntry {
-        let assetId: String
-        /// Рішення, яке було до цього (nil — не було).
-        let previous: Decision?
-        /// Чи було фото в обраному до натискання ↑ (nil — «обране» не змінювалось).
-        let wasFavorite: Bool?
+        struct Change {
+            let assetId: String
+            /// Рішення, яке було до цього (nil — не було).
+            let previous: Decision?
+            /// Чи було фото в обраному до натискання ↑ (nil — «обране» не змінювалось).
+            let wasFavorite: Bool?
+        }
+
+        let changes: [Change]
+        /// Елемент, який показати після скасування.
+        let focusId: String
     }
 
     struct AssetInfo {
@@ -43,14 +53,18 @@ final class ReviewModel {
     @ObservationIgnored private var playbackRequestID: PHImageRequestID?
     @ObservationIgnored private var requestedAt: ContinuousClock.Instant?
     @ObservationIgnored private let log = Logger(subsystem: "local.photoswipe.PhotoSwipe", category: "perf")
+    /// Відкладені до цього моменту повертаються в другому проході; відкладені знову — вже ні.
+    @ObservationIgnored private let roundStart = Date.now
 
     // Знімок вибірки, з яким узгоджені order/ids. Міняється разом з ними в rebuild().
     @ObservationIgnored private var assets: PHFetchResult<PHAsset>?
-    /// Позиція показу → індекс у вибірці (для «від найбільших» порядок інший, ніж у PhotoKit).
+    /// Позиція показу → індекс у вибірці (для «від найбільших» і фільтра за розміром порядок свій).
     @ObservationIgnored private var order: [Int] = []
     /// Позиція показу → localIdentifier.
     @ObservationIgnored private var ids: [String] = []
     @ObservationIgnored private var positionById: [String: Int] = [:]
+    /// Позиція показу → розмір, якщо розміри вже рахувались для цього списку.
+    @ObservationIgnored private var sizesByPosition: [Int64]?
     /// Елементи в черзі на видалення, які ще існують у бібліотеці (уся бібліотека, не лише фільтр).
     @ObservationIgnored private var queued: [String: Int64] = [:]
     /// Фільтр, з яким побудовано поточний список.
@@ -78,7 +92,10 @@ final class ReviewModel {
     private(set) var showInfo = false
     private(set) var info: AssetInfo?
 
+    /// keep / delete / favorite у межах фільтра.
     private(set) var reviewedCount = 0
+    /// Відкладені (↓) у межах фільтра.
+    private(set) var deferredCount = 0
     private(set) var queueCount = 0
     private(set) var queueBytes: Int64 = 0
     /// Остання помилка (збереження, «обране», відтворення), показується в рядку статусу.
@@ -121,7 +138,7 @@ final class ReviewModel {
     /// Якщо фільтр той самий, лишається на поточному фото (або на сусідньому, якщо його видалили).
     func rebuild() async {
         guard let fresh = library.assets else {
-            apply(assets: nil, order: [], ids: [])
+            apply(assets: nil, order: [], ids: [], sizes: nil)
             return
         }
         let filterChanged = builtFilter != filter
@@ -135,19 +152,26 @@ final class ReviewModel {
         guard !Task.isCancelled else { return }
 
         var freshOrder = Array(freshIds.indices)
-        if targetFilter.order == .largestFirst {
-            let sizes = await library.fileSizes(for: fresh) { [weak self] progress in
+        var sizes: [Int64]?
+        if targetFilter.needsSizes {
+            let all = await library.fileSizes(for: fresh) { [weak self] progress in
                 guard let self, self.isPreparing else { return }
                 self.preparingText = "Рахую розміри… \(Int(progress * 100))%"
             }
-            guard !Task.isCancelled, sizes.count == freshIds.count else { return }
-            freshOrder.sort { a, b in sizes[a] != sizes[b] ? sizes[a] > sizes[b] : a < b }
+            guard !Task.isCancelled, all.count == freshIds.count else { return }
+            if let minBytes = targetFilter.minBytes {
+                freshOrder = freshOrder.filter { all[$0] >= minBytes }
+            }
+            if targetFilter.order == .largestFirst {
+                freshOrder.sort { a, b in all[a] != all[b] ? all[a] > all[b] : a < b }
+            }
+            sizes = freshOrder.map { all[$0] }
         }
 
         let previousId = filterChanged ? nil : currentAsset?.localIdentifier
         let previousPosition = filterChanged ? nil : index
 
-        apply(assets: fresh, order: freshOrder, ids: freshOrder.map { freshIds[$0] })
+        apply(assets: fresh, order: freshOrder, ids: freshOrder.map { freshIds[$0] }, sizes: sizes)
         refreshQueue()
         builtFilter = targetFilter
 
@@ -163,10 +187,11 @@ final class ReviewModel {
         show()
     }
 
-    private func apply(assets: PHFetchResult<PHAsset>?, order: [Int], ids: [String]) {
+    private func apply(assets: PHFetchResult<PHAsset>?, order: [Int], ids: [String], sizes: [Int64]?) {
         self.assets = assets
         self.order = order
         self.ids = ids
+        sizesByPosition = sizes
         positionById = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         count = ids.count
         if assets == nil {
@@ -187,12 +212,16 @@ final class ReviewModel {
         }.value
     }
 
+    private func asset(at position: Int) -> PHAsset? {
+        guard let assets, position >= 0, position < order.count, order[position] < assets.count else { return nil }
+        return assets.object(at: order[position])
+    }
+
     // MARK: - Рішення
 
     func decide(_ kind: Decision.Kind) {
         guard let index, let asset = currentAsset else { return }
         let id = ids[index]
-        let previous = store.decision(for: id)
 
         var wasFavorite: Bool?
         if kind == .favorite {
@@ -204,38 +233,47 @@ final class ReviewModel {
             assetId: id, kind: kind, decidedAt: .now,
             bytes: kind == .delete ? LibraryService.fileSize(of: asset) : nil
         )
-        save { try store.set(decision) }
-        adjustCounters(removing: previous, adding: decision)
-
-        undoStack.append(UndoEntry(assetId: id, previous: previous, wasFavorite: wasFavorite))
-        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+        commit([(decision, wasFavorite)], focusId: id)
 
         self.index = nextVisible(from: index + 1)
         show()
     }
 
-    /// ⌘Z: повертає попереднє рішення (або його відсутність) і показує той самий елемент.
+    /// Записує рішення одним пакетом і кладе їх у стек undo як одну дію.
+    private func commit(_ decisions: [(Decision, wasFavorite: Bool?)], focusId: String) {
+        guard !decisions.isEmpty else { return }
+        var undoChanges: [UndoEntry.Change] = []
+        undoChanges.reserveCapacity(decisions.count)
+        for (decision, wasFavorite) in decisions {
+            let previous = store.decision(for: decision.assetId)
+            undoChanges.append(.init(assetId: decision.assetId, previous: previous, wasFavorite: wasFavorite))
+            adjustCounters(removing: previous, adding: decision)
+        }
+        save { try store.write(decisions.map { ($0.0.assetId, $0.0) }) }
+
+        undoStack.append(UndoEntry(changes: undoChanges, focusId: focusId))
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+    }
+
+    /// ⌘Z: повертає попередні рішення (або їх відсутність) і показує відповідний елемент.
     func undo() {
         guard let entry = undoStack.popLast() else { return }
-        let current = store.decision(for: entry.assetId)
 
-        save {
-            if let previous = entry.previous {
-                try store.set(previous)
-            } else {
-                try store.clear(entry.assetId)
+        for change in entry.changes {
+            adjustCounters(removing: store.decision(for: change.assetId), adding: change.previous)
+            if change.wasFavorite == false {
+                setFavorite(change.assetId, false)
             }
         }
-        adjustCounters(removing: current, adding: entry.previous)
-
-        if entry.wasFavorite == false {
-            setFavorite(entry.assetId, false)
-        }
+        save { try store.write(entry.changes.map { ($0.assetId, $0.previous) }) }
 
         // Фото могло випасти з фільтра або зникнути з бібліотеки — тоді рішення все одно відкочено.
-        if let position = positionById[entry.assetId] {
+        if let position = positionById[entry.focusId] {
             index = position
+        } else if index == nil {
+            index = nextVisible(from: 0)
         }
+        if isQueuePresented { loadQueueItems() }
         show()
     }
 
@@ -255,6 +293,129 @@ final class ReviewModel {
                 message = "Не вдалося змінити «обране»: \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: - Серії схожих кадрів
+
+    struct SeriesItem: Identifiable {
+        let id: String
+        let asset: PHAsset
+        let decision: Decision?
+    }
+
+    /// Позиції серії, до якої належить поточний кадр (≥ 2 кадри), інакше порожньо.
+    private(set) var series: [Int] = []
+    var isSeriesPresented = false
+    private(set) var seriesItems: [SeriesItem] = []
+    /// Кадри серії, які залишаються; решта піде в чергу.
+    var seriesKeep: Set<String> = []
+
+    /// Сусідні фото (не відео), зняті з проміжком ≤ seriesGap. Лише для порядку за датою.
+    private func detectSeries(around index: Int) -> [Int] {
+        guard builtFilter?.order != .largestFirst,
+              let current = asset(at: index), current.mediaType == .image,
+              current.creationDate != nil else { return [] }
+
+        func neighbours(step: Int) -> [Int] {
+            var result: [Int] = []
+            var previousDate = current.creationDate!
+            var p = index + step
+            while result.count < Self.seriesLimit, let a = asset(at: p), a.mediaType == .image,
+                  let date = a.creationDate, abs(date.timeIntervalSince(previousDate)) <= Self.seriesGap {
+                result.append(p)
+                previousDate = date
+                p += step
+            }
+            return result
+        }
+
+        let positions = neighbours(step: -1).reversed() + [index] + neighbours(step: 1)
+        return positions.count >= 2 ? Array(positions) : []
+    }
+
+    /// B: відкрити серію. Типово залишається лише поточний кадр.
+    func openSeries() {
+        guard series.count >= 2, let current = currentAsset else { return }
+        seriesItems = series.compactMap { position in
+            asset(at: position).map { SeriesItem(id: $0.localIdentifier, asset: $0, decision: store.decision(for: $0.localIdentifier)) }
+        }
+        seriesKeep = [current.localIdentifier]
+        isSeriesPresented = true
+    }
+
+    func toggleSeriesKeep(_ id: String) {
+        if seriesKeep.contains(id) { seriesKeep.remove(id) } else { seriesKeep.insert(id) }
+    }
+
+    /// Вибрані — «залишити» (обране не чіпається), решта — у чергу. Одна дія для ⌘Z.
+    func applySeries() {
+        guard !seriesItems.isEmpty else { return }
+        var decisions: [(Decision, wasFavorite: Bool?)] = []
+        for item in seriesItems {
+            if seriesKeep.contains(item.id) {
+                if item.decision?.kind == .favorite || item.decision?.kind == .keep { continue }
+                decisions.append((Decision(assetId: item.id, kind: .keep, decidedAt: .now), nil))
+            } else {
+                if item.decision?.kind == .delete { continue }
+                decisions.append((Decision(assetId: item.id, kind: .delete, decidedAt: .now,
+                                           bytes: LibraryService.fileSize(of: item.asset)), nil))
+            }
+        }
+        commit(decisions, focusId: seriesItems[0].id)
+
+        let last = seriesItems.last.flatMap { positionById[$0.id] } ?? (index ?? 0)
+        isSeriesPresented = false
+        index = nextVisible(from: last + 1)
+        show()
+    }
+
+    // MARK: - Масова дія: усе з фільтра в чергу
+
+    var isBulkConfirmPresented = false
+    private(set) var bulkCandidateCount = 0
+    private(set) var isBulkWorking = false
+
+    /// Непереглянуті й відкладені в поточному фільтрі. Рішення keep / favorite / delete не чіпаються.
+    private var bulkCandidates: [Int] {
+        ids.indices.filter { position in
+            guard let decision = store.decision(for: ids[position]) else { return true }
+            return decision.kind == .skip
+        }
+    }
+
+    func prepareBulkQueue() {
+        guard !isPreparing else { return }
+        bulkCandidateCount = bulkCandidates.count
+        isBulkConfirmPresented = true
+    }
+
+    /// Додає всі кандидати в чергу однією дією (⌘Z скасовує все) і відкриває чергу для перегляду.
+    func queueAllInFilter() async {
+        guard !isBulkWorking, let assets else { return }
+        let positions = bulkCandidates
+        guard !positions.isEmpty else { return }
+        isBulkWorking = true
+        defer { isBulkWorking = false }
+
+        var sizes = sizesByPosition
+        if sizes == nil {
+            let all = await library.fileSizes(for: assets) { _ in }
+            guard all.count == assets.count else { return }
+            sizes = order.map { all[$0] }
+            sizesByPosition = sizes
+        }
+        guard let sizes, assets === self.assets else { return } // вибірка змінилась поки рахувались розміри
+
+        let now = Date.now
+        let decisions = positions.map { position in
+            (Decision(assetId: ids[position], kind: .delete, decidedAt: now, bytes: sizes[position]), wasFavorite: Bool?.none)
+        }
+        commit(decisions, focusId: ids[positions[0]])
+        log.info("bulk: \(decisions.count, privacy: .public) queued from filter")
+
+        if let index, !isVisible(index) { self.index = nextVisible(from: index) }
+        show()
+        openQueue()
     }
 
     // MARK: - Черга
@@ -373,23 +534,35 @@ final class ReviewModel {
 
     // MARK: - Лічильники
 
-    /// «Переглянуто» — у межах поточного фільтра; черга — уся бібліотека.
+    /// «Переглянуто» і «відкладено» — у межах поточного фільтра; черга — уся бібліотека.
     private func recomputeCounters() {
-        reviewedCount = ids.reduce(0) { $0 + (store.decision(for: $1) == nil ? 0 : 1) }
+        reviewedCount = 0
+        deferredCount = 0
+        for id in ids {
+            switch store.decision(for: id)?.kind {
+            case .skip: deferredCount += 1
+            case .some: reviewedCount += 1
+            case nil: break
+            }
+        }
         queueCount = queued.count
         queueBytes = queued.values.reduce(0, +)
     }
 
     private func adjustCounters(removing old: Decision?, adding new: Decision?) {
         if let old {
-            if positionById[old.assetId] != nil { reviewedCount -= 1 }
+            if positionById[old.assetId] != nil {
+                if old.kind == .skip { deferredCount -= 1 } else { reviewedCount -= 1 }
+            }
             if old.kind == .delete, let bytes = queued.removeValue(forKey: old.assetId) {
                 queueCount -= 1
                 queueBytes -= bytes
             }
         }
         if let new {
-            if positionById[new.assetId] != nil { reviewedCount += 1 }
+            if positionById[new.assetId] != nil {
+                if new.kind == .skip { deferredCount += 1 } else { reviewedCount += 1 }
+            }
             if new.kind == .delete, queued[new.assetId] == nil {
                 queued[new.assetId] = new.bytes ?? 0
                 queueCount += 1
@@ -400,16 +573,31 @@ final class ReviewModel {
 
     // MARK: - Навігація
 
-    private func isVisible(_ position: Int) -> Bool {
-        !hideReviewed || store.decision(for: ids[position]) == nil
+    private func isUndecided(_ position: Int) -> Bool {
+        store.decision(for: ids[position]) == nil
     }
 
+    /// Відкладене раніше (до цього запуску або до початку другого проходу).
+    private func isDeferred(_ position: Int) -> Bool {
+        guard let decision = store.decision(for: ids[position]) else { return false }
+        return decision.kind == .skip && decision.decidedAt < roundStart
+    }
+
+    private func isVisible(_ position: Int) -> Bool {
+        !hideReviewed || isUndecided(position) || isDeferred(position)
+    }
+
+    /// Спершу непереглянуті (від `start` по колу), потім відкладені.
     private func nextVisible(from start: Int) -> Int? {
-        var i = max(start, 0)
-        while i < ids.count {
-            if isVisible(i) { return i }
-            i += 1
-        }
+        guard !ids.isEmpty else { return nil }
+        let start = min(max(start, 0), ids.count)
+        guard hideReviewed else { return start < ids.count ? start : nil }
+        return scan(from: start, where: isUndecided) ?? scan(from: start, where: isDeferred)
+    }
+
+    private func scan(from start: Int, where test: (Int) -> Bool) -> Int? {
+        for p in start..<ids.count where test(p) { return p }
+        for p in 0..<start where test(p) { return p }
         return nil
     }
 
@@ -422,7 +610,7 @@ final class ReviewModel {
             }
         } else if index == nil, !ids.isEmpty {
             // Усе переглянуто: показати останній оцінений елемент.
-            index = undoStack.last.flatMap { positionById[$0.assetId] } ?? 0
+            index = undoStack.last.flatMap { positionById[$0.focusId] } ?? 0
             show()
         }
     }
@@ -524,18 +712,19 @@ final class ReviewModel {
         cloudProgress = nil
         loadError = nil
 
-        guard let index, let assets, index < order.count, order[index] < assets.count else {
+        guard let index, let assets, let asset = asset(at: index) else {
             currentAsset = nil
             currentDecision = nil
+            series = []
             refreshInfo()
             loader.cacheWindow([])
             return
         }
 
-        let asset = assets.object(at: order[index])
         let id = asset.localIdentifier
         currentAsset = asset
         currentDecision = store.decision(for: id)
+        series = detectSeries(around: index)
         refreshInfo()
         requestedAt = .now
 
@@ -570,13 +759,14 @@ final class ReviewModel {
 
     /// Кеш: наступні видимі елементи (ті, що реально покажуться) і кілька останніх оцінених (для ⌘Z).
     private func updateCacheWindow(around index: Int, in assets: PHFetchResult<PHAsset>) {
-        var positions = [index]
+        var positions: [Int] = [index]
+        var seen: Set<Int> = [index]
         var i = index + 1
-        while positions.count <= Self.preloadAhead, let next = nextVisible(from: i) {
+        while positions.count <= Self.preloadAhead, let next = nextVisible(from: i), seen.insert(next).inserted {
             positions.append(next)
             i = next + 1
         }
-        positions += undoStack.suffix(Self.preloadBehind).compactMap { positionById[$0.assetId] }
+        positions += undoStack.suffix(Self.preloadBehind).compactMap { positionById[$0.focusId] }
         let fetchIndices = IndexSet(positions.map { order[$0] }.filter { $0 < assets.count })
         loader.cacheWindow(assets.objects(at: fetchIndices))
     }

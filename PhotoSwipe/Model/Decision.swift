@@ -10,7 +10,7 @@ struct Decision: Codable, Sendable, Equatable {
             case .keep: "Залишити"
             case .delete: "У черзі на видалення"
             case .favorite: "В обраному"
-            case .skip: "Пропущено"
+            case .skip: "Відкладено"
             }
         }
 
@@ -19,11 +19,12 @@ struct Decision: Codable, Sendable, Equatable {
             case .keep: "checkmark.circle.fill"
             case .delete: "trash.fill"
             case .favorite: "heart.fill"
-            case .skip: "arrow.down.circle.fill"
+            case .skip: "clock.arrow.circlepath"
             }
         }
     }
 
+    /// `skip` — «відкласти»: фото повернеться після всіх непереглянутих і при наступному запуску.
     var assetId: String
     var kind: Kind
     var decidedAt: Date

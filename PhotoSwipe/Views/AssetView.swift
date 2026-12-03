@@ -34,11 +34,20 @@ struct AssetView: View {
                 LoadingBadge(progress: model.isLoadingPlayback ? nil : model.cloudProgress)
             }
 
-            if let asset = model.currentAsset {
-                MediaBadge(asset: asset, isPlaying: model.isPlaying)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(12)
+            VStack(alignment: .leading, spacing: 8) {
+                if let asset = model.currentAsset {
+                    MediaBadge(asset: asset, isPlaying: model.isPlaying)
+                }
+                if model.series.count >= 2 {
+                    Label("Серія з \(model.series.count) кадрів · B — вибрати найкращі", systemImage: "square.stack.3d.down.right")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(12)
 
             VStack(alignment: .trailing, spacing: 8) {
                 if let decision = model.currentDecision {
