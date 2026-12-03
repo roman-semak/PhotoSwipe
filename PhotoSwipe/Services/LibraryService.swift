@@ -17,8 +17,16 @@ final class LibraryService {
     private(set) var version = 0
     /// Роки, за які є фото, від нових до старих.
     private(set) var years: [Int] = []
+    /// Альбоми користувача для фільтра «Альбом».
+    private(set) var albums: [Album] = []
 
-    @ObservationIgnored private var allAssets: PHFetchResult<PHAsset>?
+    struct Album: Identifiable, Hashable {
+        let id: String
+        let title: String
+    }
+
+    /// Уся бібліотека (фото й відео), для статистики.
+    @ObservationIgnored private(set) var allAssets: PHFetchResult<PHAsset>?
     @ObservationIgnored private var filter = FilterState()
     @ObservationIgnored private var observer: LibraryObserver?
     @ObservationIgnored private var pendingBump: Task<Void, Never>?
@@ -63,6 +71,7 @@ final class LibraryService {
             assets = nil
             allAssets = nil
             years = []
+            albums = []
             version += 1
             return
         }
@@ -75,6 +84,7 @@ final class LibraryService {
         let all = PHAsset.fetchAssets(with: FilterState.allMediaOptions())
         allAssets = all
         years = Self.years(in: all)
+        albums = Self.userAlbums()
         assets = Self.fetch(filter)
         pendingBump?.cancel()
         version += 1
@@ -82,6 +92,15 @@ final class LibraryService {
 
     private static func fetch(_ filter: FilterState) -> PHFetchResult<PHAsset> {
         let options = filter.fetchOptions()
+        if let albumId = filter.albumId {
+            guard let album = PHAssetCollection.fetchAssetCollections(
+                withLocalIdentifiers: [albumId], options: nil
+            ).firstObject else {
+                options.predicate = NSPredicate(value: false)
+                return PHAsset.fetchAssets(with: options)
+            }
+            return PHAsset.fetchAssets(in: album, options: options)
+        }
         if let subtype = filter.smartAlbum {
             guard let album = PHAssetCollection.fetchAssetCollections(
                 with: .smartAlbum, subtype: subtype, options: nil
@@ -93,6 +112,31 @@ final class LibraryService {
             return PHAsset.fetchAssets(in: album, options: options)
         }
         return PHAsset.fetchAssets(with: options)
+    }
+
+    private static func userAlbums() -> [Album] {
+        let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+        var result: [Album] = []
+        collections.enumerateObjects { collection, _, _ in
+            result.append(Album(id: collection.localIdentifier, title: collection.localizedTitle ?? "Без назви"))
+        }
+        return result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    /// Рік і localIdentifier кожного елемента бібліотеки (для статистики за роками). Рахується у фоні.
+    func yearsAndIds() async -> [(year: Int, id: String)] {
+        guard let all = allAssets else { return [] }
+        return await Task.detached(priority: .userInitiated) {
+            let calendar = Calendar.current
+            var result: [(year: Int, id: String)] = []
+            result.reserveCapacity(all.count)
+            for i in 0..<all.count {
+                let asset = all.object(at: i)
+                let year = asset.creationDate.map { calendar.component(.year, from: $0) } ?? 0
+                result.append((year, asset.localIdentifier))
+            }
+            return result
+        }.value
     }
 
     private static func years(in all: PHFetchResult<PHAsset>) -> [Int] {

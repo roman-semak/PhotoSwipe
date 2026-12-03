@@ -44,6 +44,8 @@ targets:
       - path: PhotoSwipeTests
       - path: PhotoSwipe/Model/Decision.swift
       - path: PhotoSwipe/Model/FilterState.swift
+      - path: PhotoSwipe/Model/QualityMetrics.swift
+      - path: PhotoSwipe/Model/SessionStats.swift
       - path: PhotoSwipe/Services/DecisionStore.swift
     settings:
       base:

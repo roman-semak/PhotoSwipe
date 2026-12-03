@@ -149,7 +149,7 @@ struct FilterStateTests {
     // MARK: - Сортування
 
     @Test("сортування за датою відповідає порядку",
-          arguments: [(FilterState.Order.oldestFirst, true), (.newestFirst, false), (.largestFirst, false)])
+          arguments: [(FilterState.Order.oldestFirst, true), (.newestFirst, false), (.largestFirst, false), (.junkFirst, false)])
     func sortDescriptor(order: FilterState.Order, ascending: Bool) throws {
         var filter = FilterState()
         filter.order = order
@@ -199,6 +199,117 @@ struct FilterStateTests {
         #expect(filter.order == .largestFirst)
         #expect(filter.minBytes == nil)
         #expect(filter.minDuration == nil)
+    }
+
+    @Test("фільтр без нових полів (рішення, альбом, якість) читається з типовими значеннями")
+    func decodesFilterWithoutNewFields() throws {
+        let json = #"{"kind":"photos","period":{"year":{"_0":2019}},"order":"newestFirst","minBytes":10000000}"#
+        let filter = try JSONDecoder().decode(FilterState.self, from: Data(json.utf8))
+        #expect(filter.kind == .photos)
+        #expect(filter.period == .year(2019))
+        #expect(filter.minBytes == 10_000_000)
+        #expect(filter.decision == .all)
+        #expect(filter.albumId == nil)
+        #expect(filter.quality == .any)
+    }
+
+    @Test("невідомі значення з новішої версії читаються як типові")
+    func decodesUnknownValues() throws {
+        let json = #"{"kind":"holograms","order":"byMood","decision":"maybe","quality":"great"}"#
+        let filter = try JSONDecoder().decode(FilterState.self, from: Data(json.utf8))
+        #expect(filter == FilterState())
+    }
+
+    @Test("нові поля кодуються й декодуються")
+    func newFieldsRoundTrip() throws {
+        var filter = FilterState()
+        filter.kind = .bursts
+        filter.decision = .queued
+        filter.albumId = "ABC/L0/040"
+        filter.quality = .suspicious
+        filter.order = .junkFirst
+        let data = try JSONEncoder().encode(filter)
+        #expect(try JSONDecoder().decode(FilterState.self, from: data) == filter)
+    }
+
+    // MARK: - Нові типи
+
+    @Test("нові типи беруться з відповідних смарт-альбомів",
+          arguments: [(FilterState.MediaKind.selfies, PHAssetCollectionSubtype.smartAlbumSelfPortraits),
+                      (.panoramas, .smartAlbumPanoramas),
+                      (.bursts, .smartAlbumBursts),
+                      (.slomo, .smartAlbumSlomoVideos),
+                      (.hidden, .smartAlbumAllHidden)])
+    func newSmartAlbums(kind: FilterState.MediaKind, album: PHAssetCollectionSubtype) {
+        var filter = FilterState()
+        filter.kind = kind
+        #expect(filter.smartAlbum == album)
+    }
+
+    @Test("сповільнені — лише відео, панорами — лише фото, приховані — обидва")
+    func newKindsMediaTypes() {
+        let now = date(2024, 5, 1)
+        var filter = FilterState()
+        filter.kind = .slomo
+        #expect(matches(filter, mediaType: .video, created: now))
+        #expect(!matches(filter, mediaType: .image, created: now))
+        filter.kind = .panoramas
+        #expect(matches(filter, mediaType: .image, created: now))
+        #expect(!matches(filter, mediaType: .video, created: now))
+        filter.kind = .hidden
+        #expect(matches(filter, mediaType: .image, created: now))
+        #expect(matches(filter, mediaType: .video, created: now))
+    }
+
+    @Test("Burst показує всі кадри серії, «Приховані» — приховані елементи")
+    func burstAndHiddenOptions() {
+        var filter = FilterState()
+        #expect(!filter.fetchOptions().includeAllBurstAssets)
+        #expect(!filter.fetchOptions().includeHiddenAssets)
+        filter.kind = .bursts
+        #expect(filter.fetchOptions().includeAllBurstAssets)
+        filter.kind = .hidden
+        #expect(filter.fetchOptions().includeHiddenAssets)
+    }
+
+    @Test("в альбомі тип відбирається за підтипом, поза альбомом — ні")
+    func subtypePredicateOnlyInAlbum() {
+        var filter = FilterState()
+        filter.kind = .screenshots
+        #expect(!filter.fetchOptions().predicate!.predicateFormat.contains("mediaSubtypes"))
+        filter.albumId = "album"
+        let predicate = filter.fetchOptions().predicate!
+        let screenshot: NSDictionary = ["mediaType": PHAssetMediaType.image.rawValue,
+                                        "mediaSubtypes": PHAssetMediaSubtype.photoScreenshot.rawValue]
+        let photo: NSDictionary = ["mediaType": PHAssetMediaType.image.rawValue, "mediaSubtypes": 0]
+        #expect(predicate.evaluate(with: screenshot))
+        #expect(!predicate.evaluate(with: photo))
+    }
+
+    // MARK: - Рішення і якість
+
+    @Test("фільтр за рішенням відбирає потрібні види")
+    func decisionFilterMatches() {
+        typealias D = FilterState.DecisionFilter
+        let all: [Decision.Kind?] = [nil, .keep, .delete, .favorite, .skip]
+        #expect(all.allSatisfy { D.all.matches($0) })
+        #expect(all.filter { D.queued.matches($0) } == [.delete])
+        #expect(all.filter { D.deferred.matches($0) } == [.skip])
+        #expect(all.filter { D.favorite.matches($0) } == [.favorite])
+        #expect(all.filter { D.kept.matches($0) } == [.keep])
+        #expect(all.filter { D.reviewed.matches($0) } == [.keep, .delete, .favorite])
+    }
+
+    @Test("аналіз якості потрібен для фільтра якості й порядку «спершу сміття»")
+    func needsQuality() {
+        var filter = FilterState()
+        #expect(!filter.needsQuality)
+        filter.quality = .suspicious
+        #expect(filter.needsQuality)
+        filter.quality = .any
+        filter.order = .junkFirst
+        #expect(filter.needsQuality)
+        #expect(!filter.needsSizes)
     }
 
     // MARK: - Тексти

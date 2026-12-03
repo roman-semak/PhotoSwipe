@@ -5,10 +5,23 @@ import SwiftUI
 struct SeriesView: View {
     @Environment(ReviewModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var isComparing = false
 
     private var deleteCount: Int { model.seriesItems.count - model.seriesKeep.count }
 
     var body: some View {
+        if isComparing {
+            CompareView(items: model.seriesItems) { winners in
+                if let winners { model.seriesKeep = winners }
+                isComparing = false
+            }
+            .frame(minWidth: 1000, minHeight: 640)
+        } else {
+            grid
+        }
+    }
+
+    private var grid: some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 Text("Серія з \(model.seriesItems.count) кадрів")
@@ -18,6 +31,10 @@ struct SeriesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Порівняти попарно") { isComparing = true }
+                    .keyboardShortcut("c", modifiers: [])
+                    .help("Два кадри поруч зі спільним зумом (C)")
+                    .disabled(model.seriesItems.count < 2)
                 Button("Залишити всі") { model.seriesKeep = Set(model.seriesItems.map(\.id)) }
                 Button("Жодного") { model.seriesKeep = [] }
             }

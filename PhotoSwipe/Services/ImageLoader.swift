@@ -63,13 +63,47 @@ final class ImageLoader {
         onProgress: @escaping @MainActor (Double) -> Void,
         onDelivery: @escaping @MainActor (Result<Delivery, LoadError>) -> Void
     ) -> PHImageRequestID {
-        let options = Self.makeOptions()
+        request(asset, targetSize: Self.targetSize, options: Self.makeOptions(), using: manager,
+                onProgress: onProgress, onDelivery: onDelivery)
+    }
+
+    /// Найбільша версія, яку вантажить зум (щоб перевірити різкість одного фото).
+    static let fullSideLimit = 8192
+
+    /// Повна роздільність для зуму: свідомий виняток із правила «без оригіналів» —
+    /// лише одне фото і лише на явний запит. Колбек спрацьовує один раз. Скасування — `cancelThumbnail`.
+    @discardableResult
+    func requestFull(
+        _ asset: PHAsset,
+        onProgress: @escaping @MainActor (Double) -> Void,
+        onDelivery: @escaping @MainActor (Result<Delivery, LoadError>) -> Void
+    ) -> PHImageRequestID {
+        let limit = CGFloat(Self.fullSideLimit)
+        let w = CGFloat(asset.pixelWidth), h = CGFloat(asset.pixelHeight)
+        let scale = min(1, limit / max(w, h, 1))
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+        options.resizeMode = .exact
+        options.version = .current
+        return request(asset, targetSize: CGSize(width: w * scale, height: h * scale), options: options,
+                       using: thumbnails, onProgress: onProgress, onDelivery: onDelivery)
+    }
+
+    private func request(
+        _ asset: PHAsset,
+        targetSize: CGSize,
+        options: PHImageRequestOptions,
+        using manager: PHImageManager,
+        onProgress: @escaping @MainActor (Double) -> Void,
+        onDelivery: @escaping @MainActor (Result<Delivery, LoadError>) -> Void
+    ) -> PHImageRequestID {
         options.progressHandler = { progress, _, _, _ in
             Task { @MainActor in onProgress(progress) }
         }
 
         return manager.requestImage(
-            for: asset, targetSize: Self.targetSize, contentMode: .aspectFit, options: options
+            for: asset, targetSize: targetSize, contentMode: .aspectFit, options: options
         ) { image, info in
             let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
             if cancelled { return }
@@ -133,6 +167,38 @@ final class ImageLoader {
         }
     }
 
+    /// Відео, лише якщо воно вже є на Маку (для розкадровки). nil — тільки в iCloud або помилка.
+    func requestLocalAVAsset(_ asset: PHAsset, onAsset: @escaping @MainActor (AVAsset?) -> Void) {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = false
+        options.deliveryMode = .fastFormat
+        manager.requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+            let box = Unchecked(value: avAsset)
+            Self.onMain { onAsset(box.value) }
+        }
+    }
+
+    // MARK: - Кадр для аналізу (якість, схожість)
+
+    /// Мініатюра для Vision і аналізу якості. Можна викликати з будь-якого потоку.
+    nonisolated static func analysisImage(for asset: PHAsset, side: CGFloat = 512) async -> CGImage? {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+        options.resizeMode = .fast
+        options.isSynchronous = false
+        let box: Unchecked<CGImage?> = await withCheckedContinuation { continuation in
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: side, height: side),
+                contentMode: .aspectFit, options: options
+            ) { image, _ in
+                let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                continuation.resume(returning: Unchecked(value: cg))
+            }
+        }
+        return box.value
+    }
+
     // MARK: - Мініатюри (екран черги)
 
     private let thumbnails = PHCachingImageManager()
@@ -164,7 +230,7 @@ final class ImageLoader {
 
     /// NSImage, AVPlayerItem, PHLivePhoto не Sendable; після отримання від PhotoKit
     /// ми лише передаємо їх на головний потік і більше ніде не чіпаємо.
-    private struct Unchecked<T>: @unchecked Sendable {
+    fileprivate struct Unchecked<T>: @unchecked Sendable {
         let value: T
     }
 

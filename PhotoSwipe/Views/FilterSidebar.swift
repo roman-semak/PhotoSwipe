@@ -12,12 +12,27 @@ struct FilterSidebar: View {
         @Bindable var model = model
 
         Form {
-            Section("Тип") {
+            Section("Що показувати") {
                 Picker("Тип", selection: $model.filter.kind) {
                     ForEach(FilterState.MediaKind.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.radioGroup)
-                .labelsHidden()
+                Picker("Альбом", selection: $model.filter.albumId) {
+                    Text("Уся бібліотека").tag(String?.none)
+                    if !model.library.albums.isEmpty { Divider() }
+                    ForEach(model.library.albums) { album in
+                        Text(album.title).tag(String?.some(album.id))
+                    }
+                }
+                if model.filter.kind == .hidden {
+                    Text("Якщо список порожній, увімкніть у Photos → Settings показ альбому «Приховані».")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if model.filter.albumId != nil, [.selfies, .bursts, .hidden].contains(model.filter.kind) {
+                    Text("В альбомі цей тип не відбирається: показано всі фото альбому.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("Період") {
@@ -75,8 +90,28 @@ struct FilterSidebar: View {
                 }
             }
 
-            Section {
+            Section("Рішення") {
+                Picker("Показати", selection: $model.filter.decision) {
+                    ForEach(FilterState.DecisionFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
                 Toggle("Приховати переглянуті", isOn: $model.hideReviewed)
+                    .disabled(model.filter.decision != .all)
+                if model.filter.decision != .all {
+                    Text("Показано лише елементи з цим рішенням. Його можна змінити клавішами, як завжди.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Якість") {
+                Picker("Якість", selection: $model.filter.quality) {
+                    ForEach(FilterState.QualityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if model.filter.needsQuality {
+                    Text("Розмиті, темні, пересвічені кадри, документи. Перший аналіз бібліотеки триває кілька хвилин, далі з кешу. Оцінка приблизна.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("Масова дія") {

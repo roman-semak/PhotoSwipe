@@ -17,6 +17,8 @@ final class ReviewModel {
     /// Кадри, зняті з проміжком не більше за цей, вважаються однією серією.
     static let seriesGap: TimeInterval = 3
     static let seriesLimit = 40
+    /// Схожі за вмістом кадри шукаються лише в межах цього проміжку.
+    static let similarWindow: TimeInterval = 60
     private static let filterDefaultsKey = "filter"
 
     /// Одна дія користувача для ⌘Z: одне рішення, серія або масова дія.
@@ -46,9 +48,22 @@ final class ReviewModel {
     }
 
     let library: LibraryService
+    /// Зум великого фото (подвійний клік, щипок, Z).
+    let zoom = ZoomState()
     @ObservationIgnored private let loader = ImageLoader()
     @ObservationIgnored private let changes = ChangeService()
     @ObservationIgnored private let store = DecisionStore()
+    @ObservationIgnored private let quality = QualityService()
+    @ObservationIgnored private let similarity = SimilarityService()
+    @ObservationIgnored private var zoomRequestID: PHImageRequestID?
+    @ObservationIgnored private var seriesTask: Task<Void, Never>?
+    @ObservationIgnored private var qualityTask: Task<Void, Never>?
+    @ObservationIgnored private var storyboardTask: Task<Void, Never>?
+    @ObservationIgnored private var hintTask: Task<Void, Never>?
+    /// Момент, з якого почати відтворення (клік по кадру розкадровки).
+    @ObservationIgnored private var pendingSeek: Double?
+    private static let deletedCountKey = "deletedCount"
+    private static let deletedBytesKey = "deletedBytes"
     @ObservationIgnored private var requestID: PHImageRequestID?
     @ObservationIgnored private var playbackRequestID: PHImageRequestID?
     @ObservationIgnored private var requestedAt: ContinuousClock.Instant?
@@ -90,9 +105,51 @@ final class ReviewModel {
     private(set) var isPlaying = false
     private(set) var isLoadingPlayback = false
 
+    /// Швидкість відтворення відео ([ ]); лишається між відео.
+    private(set) var playbackRate: Float = 1
+    /// Коротка підказка після перемотування чи зміни швидкості: «1:23 / 4:56 · 2×».
+    private(set) var playbackHint: String?
+
+    /// Розкадровка поточного відео.
+    enum Storyboard {
+        case none, loading, cloudOnly
+        case frames([StoryboardFrame])
+    }
+
+    struct StoryboardFrame: Identifiable {
+        let id: Int
+        let time: Double
+        let image: NSImage
+    }
+
+    private(set) var storyboard: Storyboard = .none
+
+    // Зум: повна роздільність поточного фото, вантажиться лише після першого збільшення.
+    private(set) var zoomImage: NSImage?
+    private(set) var zoomProgress: Double?
+    private(set) var isLoadingZoom = false
+
+    /// Зсув фото за пальцями під час свайпу трекпадом.
+    var swipeOffset: CGSize = .zero
+
     // Інформація (I)
     private(set) var showInfo = false
     private(set) var info: AssetInfo?
+
+    /// Якість поточного фото (розмите, темне…), якщо вже пораховано.
+    private(set) var currentQuality: QualityMetrics?
+    /// Збільшується, коли зʼявились нові оцінки якості (для позначок у стрічці).
+    private(set) var qualityVersion = 0
+
+    // Вікна
+    var isHelpPresented = false
+    var isStatsPresented = false
+
+    /// Темп перегляду в цьому сеансі.
+    private(set) var stats = SessionStats()
+    /// Скільки всього видалено цим застосунком (після реального видалення черги).
+    private(set) var deletedCount = UserDefaults.standard.integer(forKey: deletedCountKey)
+    private(set) var deletedBytes = Int64(UserDefaults.standard.integer(forKey: deletedBytesKey))
 
     /// keep / delete / favorite у межах фільтра.
     private(set) var reviewedCount = 0
@@ -154,7 +211,7 @@ final class ReviewModel {
         guard !Task.isCancelled else { return }
 
         var freshOrder = Array(freshIds.indices)
-        var sizes: [Int64]?
+        var allSizes: [Int64]?
         if targetFilter.needsSizes {
             let all = await library.fileSizes(for: fresh) { [weak self] progress in
                 guard let self, self.isPreparing else { return }
@@ -164,11 +221,38 @@ final class ReviewModel {
             if let minBytes = targetFilter.minBytes {
                 freshOrder = freshOrder.filter { all[$0] >= minBytes }
             }
-            if targetFilter.order == .largestFirst {
-                freshOrder.sort { a, b in all[a] != all[b] ? all[a] > all[b] : a < b }
-            }
-            sizes = freshOrder.map { all[$0] }
+            allSizes = all
         }
+
+        var junk: [Double]?
+        if targetFilter.needsQuality {
+            if isPreparing { preparingText = "Аналізую якість…" }
+            await quality.ensureAnalyzed(fresh) { [weak self] progress in
+                guard let self, self.isPreparing else { return }
+                self.preparingText = "Аналізую якість… \(Int(progress * 100))% (перший раз довго, далі з кешу)"
+            }
+            guard !Task.isCancelled else { return }
+            let metrics = freshIds.map { quality.metrics(for: $0) }
+            if targetFilter.quality == .suspicious {
+                freshOrder = freshOrder.filter { metrics[$0]?.isSuspicious == true }
+            }
+            junk = metrics.map { $0?.junkScore ?? -1 }
+            qualityVersion += 1
+        }
+
+        if targetFilter.decision != .all {
+            freshOrder = freshOrder.filter { targetFilter.decision.matches(store.decision(for: freshIds[$0])?.kind) }
+        }
+
+        switch targetFilter.order {
+        case .largestFirst:
+            if let all = allSizes { freshOrder.sort { a, b in all[a] != all[b] ? all[a] > all[b] : a < b } }
+        case .junkFirst:
+            if let junk { freshOrder.sort { a, b in junk[a] != junk[b] ? junk[a] > junk[b] : a < b } }
+        case .oldestFirst, .newestFirst:
+            break
+        }
+        let sizes = allSizes.map { all in freshOrder.map { all[$0] } }
 
         let previousId = filterChanged ? nil : currentAsset?.localIdentifier
         let previousPosition = filterChanged ? nil : index
@@ -236,6 +320,7 @@ final class ReviewModel {
             bytes: kind == .delete ? LibraryService.fileSize(of: asset) : nil
         )
         commit([(decision, wasFavorite)], focusId: id)
+        stats.record()
 
         self.index = nextVisible(from: index + 1)
         show()
@@ -372,6 +457,53 @@ final class ReviewModel {
 
         let positions = neighbours(step: -1).reversed() + [index] + neighbours(step: 1)
         return positions.count >= 2 ? Array(positions) : []
+    }
+
+    /// Серія за вмістом: сусідні фото в межах `similarWindow`, схожі на попередній кадр серії.
+    /// Рахується у фоні після показу кадру; бейдж зʼявляється, коли готово.
+    private func detectSimilarSeries(around index: Int) async -> [Int] {
+        guard builtFilter?.order == .oldestFirst || builtFilter?.order == .newestFirst,
+              let current = asset(at: index), current.mediaType == .image,
+              let currentDate = current.creationDate else { return [] }
+
+        func neighbours(step: Int) async -> [Int] {
+            var result: [Int] = []
+            var previous = current
+            var previousDate = currentDate
+            var p = index + step
+            while result.count < Self.seriesLimit, !Task.isCancelled,
+                  let a = asset(at: p), a.mediaType == .image, let date = a.creationDate {
+                let gap = abs(date.timeIntervalSince(previousDate))
+                guard gap <= Self.similarWindow else { break }
+                if gap > Self.seriesGap {
+                    guard let distance = await similarity.distance(previous, a),
+                          distance < SimilarityService.threshold else { break }
+                }
+                result.append(p)
+                previous = a
+                previousDate = date
+                p += step
+            }
+            return result
+        }
+
+        let before = await neighbours(step: -1)
+        let after = await neighbours(step: 1)
+        let positions = before.reversed() + [index] + after
+        return positions.count >= 2 ? Array(positions) : []
+    }
+
+    private func updateSeries(around index: Int) {
+        seriesTask?.cancel()
+        series = detectSeries(around: index)
+        let id = ids[index]
+        seriesTask = Task { [weak self] in
+            guard let self else { return }
+            let similar = await self.detectSimilarSeries(around: index)
+            guard !Task.isCancelled, self.currentAsset?.localIdentifier == id,
+                  similar.count > self.series.count else { return }
+            self.series = similar
+        }
     }
 
     /// B: відкрити серію. Типово залишається лише поточний кадр.
@@ -556,6 +688,10 @@ final class ReviewModel {
             recomputeCounters()
             queueItems.removeAll { goneSet.contains($0.id) }
             deleteOutcome = .deleted(count: report.found.count, bytes: bytes, missing: report.missing.count)
+            deletedCount += report.found.count
+            deletedBytes += bytes
+            UserDefaults.standard.set(deletedCount, forKey: Self.deletedCountKey)
+            UserDefaults.standard.set(Int(deletedBytes), forKey: Self.deletedBytesKey)
             library.reload() // ReviewView перезапустить rebuild() з новою вибіркою
         } catch let error as NSError
             where error.domain == PHPhotosErrorDomain && error.code == PHPhotosError.Code.userCancelled.rawValue {
@@ -573,6 +709,24 @@ final class ReviewModel {
 
     func cancelThumbnail(_ id: PHImageRequestID) {
         loader.cancelThumbnail(id)
+    }
+
+    /// Зображення під екран (2560 px) для порівняння серії.
+    @discardableResult
+    func requestDisplayImage(for asset: PHAsset, onImage: @escaping @MainActor (NSImage) -> Void) -> PHImageRequestID {
+        loader.request(asset, onProgress: { _ in }, onDelivery: { result in
+            if case let .success(delivery) = result { onImage(delivery.image) }
+        })
+    }
+
+    func cancelDisplayImage(_ id: PHImageRequestID) {
+        loader.cancel(id)
+    }
+
+    /// Оцінка якості для позначки в стрічці (лише з кешу).
+    func qualityFlags(forAssetId id: String) -> Set<QualityFlag> {
+        _ = qualityVersion
+        return quality.metrics(for: id)?.flags ?? []
     }
 
     // MARK: - Лічильники
@@ -653,14 +807,21 @@ final class ReviewModel {
         show()
     }
 
+    /// Список відібрано за рішенням («У черзі», «Відкладені»…): «приховати переглянуті» не діє.
+    var isDecisionMode: Bool { (builtFilter ?? filter).decision != .all }
+
     private func isVisible(_ position: Int) -> Bool {
-        !hideReviewed || isUndecided(position) || isDeferred(position)
+        if let mode = builtFilter?.decision, mode != .all {
+            return mode.matches(store.decision(for: ids[position])?.kind)
+        }
+        return !hideReviewed || isUndecided(position) || isDeferred(position)
     }
 
     /// Спершу непереглянуті (від `start` по колу), потім відкладені.
     private func nextVisible(from start: Int) -> Int? {
         guard !ids.isEmpty else { return nil }
         let start = min(max(start, 0), ids.count)
+        if isDecisionMode { return scan(from: start, where: isVisible) }
         guard hideReviewed else { return start < ids.count ? start : nil }
         return scan(from: start, where: isUndecided) ?? scan(from: start, where: isDeferred)
     }
@@ -672,7 +833,7 @@ final class ReviewModel {
     }
 
     private func hideReviewedChanged() {
-        guard !isPreparing else { return }
+        guard !isPreparing, !isDecisionMode else { return }
         if hideReviewed {
             if let index, !isVisible(index) {
                 self.index = nextVisible(from: index)
@@ -707,7 +868,12 @@ final class ReviewModel {
                 }
                 let player = AVPlayer(playerItem: item)
                 self.player = player
-                player.play()
+                if let seconds = self.pendingSeek {
+                    player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                                toleranceBefore: .zero, toleranceAfter: .zero)
+                    self.pendingSeek = nil
+                }
+                player.playImmediately(atRate: self.playbackRate)
             }
         } else if asset.mediaSubtypes.contains(.photoLive) {
             isPlaying = true
@@ -725,6 +891,106 @@ final class ReviewModel {
         }
     }
 
+    // MARK: - Перемотування й швидкість відео
+
+    static let seekStep: Double = 5
+    static let rates: [Float] = [0.5, 1, 1.5, 2, 4]
+
+    /// ⇧← ⇧→: перемотати відео. На відео, яке не грає, ⇧→ запускає відтворення.
+    func seek(by seconds: Double) {
+        guard let asset = currentAsset, asset.mediaType == .video else { return }
+        guard let player else {
+            if seconds > 0, !isPlaying { togglePlayback() }
+            return
+        }
+        let duration = player.currentItem?.duration.seconds ?? asset.duration
+        var target = player.currentTime().seconds + seconds
+        if duration.isFinite { target = min(target, max(0, duration - 0.1)) }
+        target = max(0, target)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        showHint(time: target, duration: duration)
+    }
+
+    /// [ ]: повільніше / швидше. Діє і на наступні відео.
+    func changeRate(faster: Bool) {
+        guard currentAsset?.mediaType == .video else { return }
+        let i = Self.rates.firstIndex(of: playbackRate) ?? 1
+        let j = min(max(i + (faster ? 1 : -1), 0), Self.rates.count - 1)
+        playbackRate = Self.rates[j]
+        if let player, player.rate != 0 { player.rate = playbackRate }
+        showHint(time: player?.currentTime().seconds, duration: player?.currentItem?.duration.seconds ?? currentAsset?.duration)
+    }
+
+    /// Клік по кадру розкадровки: відтворити з цього моменту.
+    func play(from seconds: Double) {
+        if let player {
+            player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            if player.rate == 0 { player.playImmediately(atRate: playbackRate) }
+        } else {
+            pendingSeek = seconds
+            if !isPlaying { togglePlayback() }
+        }
+    }
+
+    private func showHint(time: Double?, duration: Double?) {
+        var parts: [String] = []
+        if let time, time.isFinite {
+            var text = Self.formatDuration(time)
+            if let duration, duration.isFinite { text += " / " + Self.formatDuration(duration) }
+            parts.append(text)
+        }
+        parts.append(playbackRate.formatted(.number.precision(.fractionLength(0...1))) + "×")
+        playbackHint = parts.joined(separator: " · ")
+        hintTask?.cancel()
+        hintTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            self?.playbackHint = nil
+        }
+    }
+
+    // MARK: - Розкадровка
+
+    static let storyboardFrames = 8
+
+    private func loadStoryboard(for asset: PHAsset) {
+        storyboardTask?.cancel()
+        guard asset.mediaType == .video else {
+            storyboard = .none
+            return
+        }
+        storyboard = .loading
+        let id = asset.localIdentifier
+        loader.requestLocalAVAsset(asset) { [weak self] avAsset in
+            guard let self, self.currentAsset?.localIdentifier == id else { return }
+            guard let avAsset else {
+                self.storyboard = .cloudOnly
+                return
+            }
+            self.storyboardTask = Task { [weak self] in
+                let generator = AVAssetImageGenerator(asset: avAsset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 240, height: 240)
+                generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
+                generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+                let duration = asset.duration
+                let n = Self.storyboardFrames
+                let times = (0..<n).map { CMTime(seconds: duration * (Double($0) + 0.5) / Double(n), preferredTimescale: 600) }
+                var frames: [StoryboardFrame] = []
+                for await result in generator.images(for: times) {
+                    guard !Task.isCancelled else { return }
+                    if case let .success(requested, image, _) = result {
+                        let size = NSSize(width: image.width, height: image.height)
+                        frames.append(StoryboardFrame(id: frames.count, time: requested.seconds,
+                                                      image: NSImage(cgImage: image, size: size)))
+                    }
+                }
+                guard let self, !Task.isCancelled, self.currentAsset?.localIdentifier == id else { return }
+                self.storyboard = frames.isEmpty ? .cloudOnly : .frames(frames.sorted { $0.time < $1.time })
+            }
+        }
+    }
+
     private func stopPlayback() {
         if let playbackRequestID { loader.cancel(playbackRequestID) }
         playbackRequestID = nil
@@ -733,6 +999,7 @@ final class ReviewModel {
         livePhoto = nil
         isPlaying = false
         isLoadingPlayback = false
+        pendingSeek = nil
     }
 
     // MARK: - Інформація (I)
@@ -771,12 +1038,106 @@ final class ReviewModel {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
+    // MARK: - Зум
+
+    /// Після першого збільшення фото вантажиться його повна версія (лише для цього фото).
+    func loadZoomImageIfNeeded() {
+        guard zoom.isZoomed, zoomImage == nil, !isLoadingZoom, let asset = currentAsset,
+              asset.mediaType == .image, player == nil, livePhoto == nil else { return }
+        let id = asset.localIdentifier
+        isLoadingZoom = true
+        zoomRequestID = loader.requestFull(asset, onProgress: { [weak self] progress in
+            guard let self, self.currentAsset?.localIdentifier == id else { return }
+            self.zoomProgress = progress
+        }, onDelivery: { [weak self] result in
+            guard let self, self.currentAsset?.localIdentifier == id else { return }
+            self.isLoadingZoom = false
+            self.zoomProgress = nil
+            if case let .success(delivery) = result { self.zoomImage = delivery.image }
+        })
+    }
+
+    private func resetZoom() {
+        if let zoomRequestID { loader.cancelThumbnail(zoomRequestID) }
+        zoomRequestID = nil
+        zoomImage = nil
+        zoomProgress = nil
+        isLoadingZoom = false
+        zoom.reset()
+    }
+
+    // MARK: - Свайпи трекпадом
+
+    /// Кінець свайпу: вертикальний — рішення, горизонтальний — гортання; короткий — назад на місце.
+    func endSwipe(_ total: CGSize, vertical: Bool, threshold: CGFloat) {
+        swipeOffset = .zero
+        if vertical {
+            if total.height < -threshold { decide(.keep) } else if total.height > threshold { decide(.delete) }
+        } else {
+            if total.width < -threshold { next() } else if total.width > threshold { previous() }
+        }
+    }
+
+    // MARK: - Якість
+
+    private func updateQuality(for asset: PHAsset) {
+        let id = asset.localIdentifier
+        currentQuality = quality.metrics(for: id)
+        guard currentQuality == nil, asset.mediaType == .image else { return }
+        qualityTask = Task { [weak self] in
+            guard let self else { return }
+            let metrics = await self.quality.analyze(asset)
+            guard !Task.isCancelled, self.currentAsset?.localIdentifier == id else { return }
+            self.currentQuality = metrics
+            self.qualityVersion += 1
+        }
+    }
+
+    // MARK: - Статистика
+
+    struct YearStat: Identifiable {
+        let year: Int
+        let total: Int
+        let reviewed: Int
+        var id: Int { year }
+    }
+
+    var libraryTotal: Int { library.allAssets?.count ?? 0 }
+
+    /// Рішення за видами в усій бібліотеці (зокрема поза фільтром).
+    func decisionCounts() -> (reviewed: Int, byKind: [Decision.Kind: Int]) {
+        var byKind: [Decision.Kind: Int] = [:]
+        for decision in store.decisions.values { byKind[decision.kind, default: 0] += 1 }
+        let reviewed = byKind.filter { $0.key != .skip }.values.reduce(0, +)
+        return (reviewed, byKind)
+    }
+
+    /// Переглянуто / усього за роками зйомки.
+    func yearStats() async -> [YearStat] {
+        let items = await library.yearsAndIds()
+        var total: [Int: Int] = [:], reviewed: [Int: Int] = [:]
+        for (year, id) in items where year > 0 {
+            total[year, default: 0] += 1
+            if let kind = store.decision(for: id)?.kind, kind != .skip { reviewed[year, default: 0] += 1 }
+        }
+        return total.keys.sorted().map { YearStat(year: $0, total: total[$0] ?? 0, reviewed: reviewed[$0] ?? 0) }
+    }
+
+    /// Скільки часу лишилось до кінця фільтра за поточного темпу.
+    var etaText: String? {
+        stats.eta(remaining: max(0, count - reviewedCount)).map(SessionStats.formatETA)
+    }
+
     // MARK: - Завантаження зображення
 
     private func show() {
         stopPlayback()
         if let requestID { loader.cancel(requestID) }
         requestID = nil
+        resetZoom()
+        swipeOffset = .zero
+        qualityTask?.cancel()
+        seriesTask?.cancel()
         image = nil
         isDegraded = false
         cloudProgress = nil
@@ -785,6 +1146,8 @@ final class ReviewModel {
         guard let index, let assets, let asset = asset(at: index) else {
             currentAsset = nil
             currentDecision = nil
+            currentQuality = nil
+            storyboard = .none
             series = []
             refreshFilmstrip(around: nil)
             refreshInfo()
@@ -795,7 +1158,9 @@ final class ReviewModel {
         let id = asset.localIdentifier
         currentAsset = asset
         currentDecision = store.decision(for: id)
-        series = detectSeries(around: index)
+        updateSeries(around: index)
+        loadStoryboard(for: asset)
+        updateQuality(for: asset)
         refreshFilmstrip(around: index)
         refreshInfo()
         requestedAt = .now

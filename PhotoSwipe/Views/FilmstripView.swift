@@ -90,6 +90,16 @@ private struct FilmstripCell: View {
                         .padding(.bottom, 6)
                 }
             }
+            // Ймовірне сміття (розмите, темне…) серед ще не оцінених.
+            .overlay(alignment: .topTrailing) {
+                if decision == nil, !model.qualityFlags(forAssetId: entry.id).isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.black, .orange)
+                        .padding(3)
+                }
+            }
             // Тип файлу: відео, Live Photo, скріншот.
             .overlay(alignment: .topLeading) {
                 if let mediaIcon {

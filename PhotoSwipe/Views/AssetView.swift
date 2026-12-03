@@ -11,27 +11,16 @@ struct AssetView: View {
         ZStack {
             Color.black
 
-            if let player = model.player {
-                // Без hit testing: клавіатура лишається за головним видом (пробіл = пауза).
-                VideoPlayer(player: player)
-                    .allowsHitTesting(false)
-            } else if let livePhoto = model.livePhoto {
-                LivePhotoView(livePhoto: livePhoto)
-                    .allowsHitTesting(false)
-            } else if let image = model.image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .blur(radius: model.isDegraded ? 6 : 0)
-                    .animation(.easeOut(duration: 0.15), value: model.isDegraded)
-            } else if let error = model.loadError {
-                ContentUnavailableView("Не вдалося завантажити",
-                                       systemImage: "exclamationmark.icloud",
-                                       description: Text(error))
-            }
+            media
+                .offset(x: model.swipeOffset.width * 0.6, y: model.swipeOffset.height * 0.6)
+                .rotationEffect(.degrees(Double(model.swipeOffset.width) / 40))
+                .animation(.spring(duration: 0.25), value: model.swipeOffset == .zero)
 
-            if model.isLoading || model.isLoadingPlayback {
-                LoadingBadge(progress: model.isLoadingPlayback ? nil : model.cloudProgress)
+            SwipeHint(offset: model.swipeOffset)
+
+            if model.isLoading || model.isLoadingPlayback || model.isLoadingZoom {
+                LoadingBadge(progress: model.isLoadingPlayback ? nil : (model.isLoadingZoom ? model.zoomProgress : model.cloudProgress),
+                             title: model.isLoadingZoom ? "Повна версія" : "iCloud")
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -45,9 +34,25 @@ struct AssetView: View {
                         .padding(.vertical, 6)
                         .background(.ultraThinMaterial, in: Capsule())
                 }
+                if let quality = model.currentQuality, quality.isSuspicious, model.currentDecision == nil {
+                    Label("Ймовірно " + quality.flagsText, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                if model.zoom.isZoomed {
+                    Label("\(Int((model.zoom.scale * 100).rounded()))% · 0 — скинути", systemImage: "plus.magnifyingglass")
+                        .font(.callout.weight(.medium).monospacedDigit())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(12)
+            .allowsHitTesting(false)
 
             VStack(alignment: .trailing, spacing: 8) {
                 if let decision = model.currentDecision {
@@ -59,20 +64,84 @@ struct AssetView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .padding(12)
+
+            VStack(spacing: 8) {
+                if let hint = model.playbackHint {
+                    Text(hint)
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                if model.currentAsset?.mediaType == .video, !model.isPlaying {
+                    StoryboardView(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 16)
         }
+        .background(SwipeArea(model: model))
         .clipped()
+        .onChange(of: model.zoom.isZoomed) { model.loadZoomImageIfNeeded() }
+    }
+
+    @ViewBuilder
+    private var media: some View {
+        Group {
+            if let player = model.player {
+                // Без hit testing: клавіатура лишається за головним видом (пробіл = пауза).
+                VideoPlayer(player: player)
+                    .allowsHitTesting(false)
+            } else if let livePhoto = model.livePhoto {
+                LivePhotoView(livePhoto: livePhoto)
+                    .allowsHitTesting(false)
+            } else if let image = model.zoomImage ?? model.image {
+                ZoomableImage(image: image,
+                              pixelWidth: CGFloat(model.currentAsset?.pixelWidth ?? Int(image.size.width)),
+                              zoom: model.zoom,
+                              blur: model.isDegraded && model.zoomImage == nil ? 6 : 0)
+                    .animation(.easeOut(duration: 0.15), value: model.isDegraded)
+            } else if let error = model.loadError {
+                ContentUnavailableView("Не вдалося завантажити",
+                                       systemImage: "exclamationmark.icloud",
+                                       description: Text(error))
+            }
+        }
+    }
+}
+
+/// Підказка під час свайпу: вгору — «Залишити», вниз — «У чергу».
+private struct SwipeHint: View {
+    let offset: CGSize
+
+    var body: some View {
+        let progress = min(1, abs(offset.height) / SwipeNSView.threshold)
+        if offset.height != 0, progress > 0.15 {
+            let kind: Decision.Kind = offset.height < 0 ? .keep : .delete
+            Label(kind == .keep ? "Залишити" : "У чергу", systemImage: kind.icon)
+                .font(.title.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(kind.color.opacity(0.35 + 0.55 * progress), in: Capsule())
+                .scaleEffect(0.85 + 0.15 * progress)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: kind == .keep ? .top : .bottom)
+                .padding(40)
+                .allowsHitTesting(false)
+        }
     }
 }
 
 private struct LoadingBadge: View {
     let progress: Double?
+    var title = "iCloud"
 
     var body: some View {
         VStack(spacing: 8) {
             if let progress {
                 ProgressView(value: progress)
                     .progressViewStyle(.circular)
-                Text("iCloud \(Int(progress * 100))%")
+                Text("\(title) \(Int(progress * 100))%")
                     .font(.caption.monospacedDigit())
             } else {
                 ProgressView()

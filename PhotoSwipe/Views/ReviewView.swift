@@ -32,7 +32,7 @@ struct ReviewView: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { isFocused = true }
+                .simultaneousGesture(TapGesture().onEnded { isFocused = true })
                 if !model.isPreparing, model.index != nil {
                     FilmstripView(model: model)
                 }
@@ -44,6 +44,12 @@ struct ReviewView: View {
             .onAppear { isFocused = true }
             .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
             .toolbar {
+                Button {
+                    model.isStatsPresented = true
+                } label: {
+                    Label("Статистика", systemImage: "chart.bar.xaxis")
+                }
+                .help("Статистика (⌘⇧S)")
                 Button {
                     model.openQueue()
                 } label: {
@@ -63,6 +69,16 @@ struct ReviewView: View {
         .sheet(isPresented: $model.isSeriesPresented, onDismiss: { isFocused = true }) {
             SeriesView()
         }
+        .sheet(isPresented: $model.isHelpPresented, onDismiss: { isFocused = true }) {
+            HelpView()
+        }
+        .sheet(isPresented: $model.isStatsPresented, onDismiss: { isFocused = true }) {
+            StatsView()
+        }
+        // Значок на іконці в Dock: скільки елементів у черзі на видалення.
+        .onChange(of: model.queueCount, initial: true) { _, count in
+            NSApp.dockTile.badgeLabel = count > 0 ? count.formatted() : nil
+        }
         .task(id: model.library.version) { await model.rebuild() }
     }
 
@@ -73,11 +89,11 @@ struct ReviewView: View {
         let shift = press.modifiers.contains(.shift)
 
         switch press.key {
-        case .leftArrow where !shift:
-            model.previous()
+        case .leftArrow:
+            if shift { model.seek(by: -ReviewModel.seekStep) } else { model.previous() }
             return .handled
-        case .rightArrow where !shift:
-            model.next()
+        case .rightArrow:
+            if shift { model.seek(by: ReviewModel.seekStep) } else { model.next() }
             return .handled
         default:
             break
@@ -85,6 +101,9 @@ struct ReviewView: View {
         guard press.phase == .down else { return .ignored }
 
         switch press.key {
+        case .escape where model.zoom.isZoomed:
+            withAnimation(.easeOut(duration: 0.2)) { model.zoom.reset() }
+            return .handled
         case .upArrow:
             model.decide(shift ? .favorite : .keep)
             return .handled
@@ -102,6 +121,17 @@ struct ReviewView: View {
             model.toggleInfo()
         case "b", "и":
             model.openSeries()
+        case "z", "я":
+            withAnimation(.easeOut(duration: 0.2)) { model.zoom.toggle() }
+        case "0":
+            withAnimation(.easeOut(duration: 0.2)) { model.zoom.reset() }
+        case "[", "х":
+            model.changeRate(faster: false)
+        case "]", "ї":
+            model.changeRate(faster: true)
+        case "?", ",":
+            // «,» — та сама клавіша ⇧/ в українській розкладці.
+            model.isHelpPresented = true
         default:
             return .ignored
         }
@@ -125,7 +155,7 @@ private struct StatusBar: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text("← → гортати · ↑ залишити · ↓ у чергу · ⇧↑ обране · ⇧↓ відкласти · ⌘Z · пробіл відтворити · I інфо · B серія · ⌘⌫ черга")
+            Text("← → гортати · ↑ залишити · ↓ у чергу · ⇧↑ обране · ⇧↓ відкласти · ? — усі клавіші")
                 .lineLimit(1)
                 .truncationMode(.head)
         }
@@ -140,6 +170,7 @@ private struct StatusBar: View {
     private var progressText: String {
         let bytes = model.queueBytes.formatted(.byteCount(style: .file))
         let deferred = model.deferredCount > 0 ? " · відкладено \(model.deferredCount.formatted())" : ""
-        return "Переглянуто \(model.reviewedCount.formatted()) із \(model.count.formatted())\(deferred) · у черзі \(model.queueCount.formatted()) (\(bytes))"
+        let eta = model.etaText.map { " · \($0) до кінця" } ?? ""
+        return "Переглянуто \(model.reviewedCount.formatted()) із \(model.count.formatted())\(deferred) · у черзі \(model.queueCount.formatted()) (\(bytes))\(eta)"
     }
 }
