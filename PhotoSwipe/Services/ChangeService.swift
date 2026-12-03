@@ -1,6 +1,6 @@
 import Photos
 
-/// Єдине місце, яке змінює бібліотеку Photos: «обране» і пакетне видалення.
+/// Єдине місце, яке змінює бібліотеку Photos: «обране», альбом «PhotoSwipe Trash» і пакетне видалення.
 @MainActor
 final class ChangeService {
     struct DeleteReport: Sendable {
@@ -20,6 +20,61 @@ final class ChangeService {
             }
             PHAssetChangeRequest(for: asset).isFavorite = isFavorite
         }
+    }
+
+    struct AlbumReport: Sendable {
+        let albumId: String
+        let count: Int
+    }
+
+    enum AlbumError: LocalizedError {
+        case notCreated
+        var errorDescription: String? { "Не вдалося створити альбом у Photos." }
+    }
+
+    /// Робить так, щоб альбом «PhotoSwipe Trash» містив рівно `wanted`.
+    /// Альбом шукається за збереженим ідентифікатором (перейменування в Photos не заважає),
+    /// а якщо його немає — створюється. `removeAssets` лише прибирає фото з альбому, НЕ видаляє його з бібліотеки.
+    /// Ідентифікатори, яких уже немає в бібліотеці, пропускаються.
+    func syncAlbum(albumId: String?, wanted: Set<String>) async throws -> AlbumReport {
+        var album = albumId.flatMap {
+            PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [$0], options: nil).firstObject
+        }
+        if album == nil {
+            var createdId: String?
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: AlbumSync.albumTitle)
+                createdId = request.placeholderForCreatedAssetCollection.localIdentifier
+            }
+            album = createdId.flatMap {
+                PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [$0], options: nil).firstObject
+            }
+        }
+        guard let album else { throw AlbumError.notCreated }
+
+        let contents = PHAsset.fetchAssets(in: album, options: nil)
+        var current = Set<String>()
+        for i in 0..<contents.count { current.insert(contents.object(at: i).localIdentifier) }
+
+        let existing = PHAsset.fetchAssets(withLocalIdentifiers: Array(wanted), options: nil)
+        var present = Set<String>()
+        for i in 0..<existing.count { present.insert(existing.object(at: i).localIdentifier) }
+
+        let (add, remove) = AlbumSync.diff(current: current, wanted: present)
+        if !add.isEmpty || !remove.isEmpty {
+            let albumId = album.localIdentifier
+            try await PHPhotoLibrary.shared().performChanges {
+                guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil).firstObject,
+                      let request = PHAssetCollectionChangeRequest(for: album) else { return }
+                if !add.isEmpty {
+                    request.addAssets(PHAsset.fetchAssets(withLocalIdentifiers: add, options: nil))
+                }
+                if !remove.isEmpty {
+                    request.removeAssets(PHAsset.fetchAssets(withLocalIdentifiers: remove, options: nil))
+                }
+            }
+        }
+        return AlbumReport(albumId: album.localIdentifier, count: present.count)
     }
 
     /// Видаляє всю чергу ОДНИМ викликом performChanges: macOS показує одне системне підтвердження,

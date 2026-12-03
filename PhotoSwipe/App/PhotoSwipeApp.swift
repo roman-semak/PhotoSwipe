@@ -30,6 +30,9 @@ struct PhotoSwipeApp: App {
                 Button("Черга на видалення…") { review.openQueue() }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(!library.hasAccess || review.isPreparing || review.isQueuePresented)
+                Button("Схожі кадри…") { review.openSimilar() }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .disabled(!library.hasAccess || review.isPreparing)
                 Button("Статистика…") { review.isStatsPresented = true }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(!library.hasAccess)

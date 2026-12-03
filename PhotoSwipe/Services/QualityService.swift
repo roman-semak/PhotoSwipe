@@ -79,6 +79,17 @@ final class QualityService {
         return metrics
     }
 
+    /// Записує оцінку, пораховану ззовні (наприклад, під час пошуку схожих: одне зображення на обидва аналізи).
+    func store(_ id: String, _ metrics: QualityMetrics) {
+        loadCache()
+        cache?[id] = metrics
+    }
+
+    /// Записує кеш на диск зараз.
+    func flush() {
+        save()
+    }
+
     // MARK: - Кеш на диску
 
     private static var url: URL {

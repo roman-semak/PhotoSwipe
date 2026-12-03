@@ -1,36 +1,68 @@
 import CoreGraphics
+import Foundation
+import os
 import Photos
 import Vision
 
-/// Наскільки схожі два кадри за вмістом (Vision feature print), щоб знаходити серії,
-/// зняті з проміжком більшим за кілька секунд. Відбитки тримаються в памʼяті (LRU).
+/// Наскільки схожі два кадри за вмістом (Vision feature print): для серій поточного кадру
+/// і для пошуку схожих по всій вибірці. Відбитки зберігаються на диску (prints.plist),
+/// розпаковані тримаються в памʼяті (LRU).
 actor SimilarityService {
-    /// Відстань нижче цієї — кадри вважаються однією серією.
+    /// Відстань нижче цієї — кадри вважаються однією серією (бейдж серії під час перегляду).
     static let threshold: Float = 0.5
     static let cacheLimit = 600
+    /// Збільшується, коли змінюється спосіб рахувати відбиток — тоді кеш перераховується.
+    static let printVersion = 1
 
+    private struct CacheFile: Codable {
+        var version: Int
+        var items: [String: Data]
+    }
+
+    private var stored: [String: Data]?
+    private var dirty = false
     private var prints: [String: VNFeaturePrintObservation] = [:]
     private var recent: [String] = []
+    private let log = Logger(subsystem: "local.photoswipe.PhotoSwipe", category: "similarity")
 
-    /// Відстань між кадрами (0 — однакові). nil — не вдалося порахувати.
+    /// Відстань між кадрами (0 — однакові). nil — не вдалося порахувати. Рахує відбиток, якщо його немає.
     func distance(_ a: PHAsset, _ b: PHAsset) async -> Float? {
         guard let pa = await featurePrint(for: a), let pb = await featurePrint(for: b) else { return nil }
-        var distance: Float = 0
+        return Self.distance(pa, pb)
+    }
+
+    /// Відстань лише за вже порахованими відбитками (для пошуку по вибірці).
+    func storedDistance(_ a: String, _ b: String) -> Float? {
+        guard let pa = cachedPrint(a), let pb = cachedPrint(b) else { return nil }
+        return Self.distance(pa, pb)
+    }
+
+    func knownIds() -> Set<String> {
+        Set(loadStored().keys)
+    }
+
+    /// Записує відбиток, порахований ззовні (`makePrint`).
+    func store(_ id: String, _ data: Data) {
+        _ = loadStored()
+        stored?[id] = data
+        dirty = true
+    }
+
+    /// Записує кеш на диск, якщо щось змінилось.
+    func flush() {
+        guard dirty, let stored,
+              let data = try? PropertyListEncoder.binary.encode(CacheFile(version: Self.printVersion, items: stored))
+        else { return }
+        dirty = false
         do {
-            try pa.computeDistance(&distance, to: pb)
-            return distance
+            try data.write(to: Self.url, options: .atomic)
         } catch {
-            return nil
+            log.error("prints save failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private func featurePrint(for asset: PHAsset) async -> VNFeaturePrintObservation? {
-        let id = asset.localIdentifier
-        if let known = prints[id] {
-            touch(id)
-            return known
-        }
-        guard let image = await ImageLoader.analysisImage(for: asset, side: 360) else { return nil }
+    /// Відбиток зображення в запакованому вигляді (для кешу). Виконується на потоці виклику.
+    nonisolated static func makePrint(from image: CGImage) -> Data? {
         let request = VNGenerateImageFeaturePrintRequest()
         request.revision = VNGenerateImageFeaturePrintRequestRevision2
         request.imageCropAndScaleOption = .scaleFill
@@ -40,6 +72,36 @@ actor SimilarityService {
             return nil
         }
         guard let observation = request.results?.first else { return nil }
+        return try? NSKeyedArchiver.archivedData(withRootObject: observation, requiringSecureCoding: true)
+    }
+
+    private static func distance(_ a: VNFeaturePrintObservation, _ b: VNFeaturePrintObservation) -> Float? {
+        var distance: Float = 0
+        do {
+            try a.computeDistance(&distance, to: b)
+            return distance
+        } catch {
+            return nil
+        }
+    }
+
+    private func featurePrint(for asset: PHAsset) async -> VNFeaturePrintObservation? {
+        let id = asset.localIdentifier
+        if let known = cachedPrint(id) { return known }
+        guard let image = await ImageLoader.analysisImage(for: asset),
+              let data = Self.makePrint(from: image) else { return nil }
+        store(id, data)
+        return cachedPrint(id)
+    }
+
+    private func cachedPrint(_ id: String) -> VNFeaturePrintObservation? {
+        if let known = prints[id] {
+            touch(id)
+            return known
+        }
+        guard let data = loadStored()[id],
+              let observation = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)
+        else { return nil }
         prints[id] = observation
         touch(id)
         if recent.count > Self.cacheLimit {
@@ -52,5 +114,28 @@ actor SimilarityService {
     private func touch(_ id: String) {
         if let i = recent.lastIndex(of: id) { recent.remove(at: i) }
         recent.append(id)
+    }
+
+    // MARK: - Кеш на диску
+
+    private static var url: URL {
+        DecisionStore.defaultURL().deletingLastPathComponent().appending(path: "prints.plist")
+    }
+
+    private func loadStored() -> [String: Data] {
+        if let stored { return stored }
+        let file = (try? Data(contentsOf: Self.url))
+            .flatMap { try? PropertyListDecoder().decode(CacheFile.self, from: $0) }
+        let loaded = file?.version == Self.printVersion ? file?.items ?? [:] : [:]
+        stored = loaded
+        return loaded
+    }
+}
+
+private extension PropertyListEncoder {
+    static var binary: PropertyListEncoder {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return encoder
     }
 }

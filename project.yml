@@ -42,10 +42,13 @@ targets:
     # тож не запускають вікно і не потребують доступу до Photos.
     sources:
       - path: PhotoSwipeTests
+      - path: PhotoSwipe/Model/AlbumSync.swift
+      - path: PhotoSwipe/Model/AutoMark.swift
       - path: PhotoSwipe/Model/Decision.swift
       - path: PhotoSwipe/Model/FilterState.swift
       - path: PhotoSwipe/Model/QualityMetrics.swift
       - path: PhotoSwipe/Model/SessionStats.swift
+      - path: PhotoSwipe/Model/SimilarGrouping.swift
       - path: PhotoSwipe/Services/DecisionStore.swift
     settings:
       base:

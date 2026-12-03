@@ -19,11 +19,15 @@
 - Свайпи двома пальцями на трекпаді: вгору — залишити, вниз — у чергу, вліво/вправо — гортати.
 - Зум для перевірки різкості: подвійний клік (1:1), щипок, панорама; вантажиться повна версія фото.
 - Черга на видалення: сітка мініатюр, кількість і розмір у ГБ, повернення фото кліком, **сухий прогін**.
+- Альбом «PhotoSwipe Trash» у Photos як дзеркало черги: переглянути позначене в самих Photos чи на iPhone.
 - Фільтри: тип (фото, відео, скріншоти, Live Photos, селфі, панорами, Burst, сповільнені, приховані), альбом, рік або діапазон дат, розмір від, тривалість від.
 - Фільтр за рішенням: лише «у черзі», «відкладені», «обране», «залишені», щоб перевірити себе перед видаленням.
 - Підказки якості: розмиті, темні, пересвічені кадри й документи позначаються; фільтр «Лише ймовірне сміття» і порядок «Спершу ймовірне сміття».
 - Порядок: від старих, від нових, від найбільших за розміром, спершу ймовірне сміття.
 - Серії схожих кадрів: зняті з проміжком до 3 с або схожі за вмістом у межах хвилини. Вибрати найкращі в сітці або попарним порівнянням зі спільним зумом; решта в чергу.
+- Схожі кадри по всьому фільтру: список усіх груп, налаштування схожості й проміжку, рішення для всіх груп однією дією.
+- Автовибір найкращого кадру в групі за правилом: якість, роздільність, розмір, дата; обране можна завжди лишати.
+- Під кадрами серії й у порівнянні видно роздільність, розмір і якість; найкраще значення виділено зеленим.
 - Відео: перемотування й швидкість з клавіатури, розкадровка з 8 кадрів (клік — відтворити з цього моменту).
 - Статистика: темп за сеанс, скільки лишилось часу, звільнене місце, прогрес за роками.
 - Кількість у черзі видно на значку в Dock.
@@ -49,7 +53,9 @@
 | 0 або Esc | скинути зум |
 | I | показати або сховати інформацію |
 | B | відкрити серію схожих кадрів |
-| C (у серії) | порівняти попарно: ← лівий, → правий, ↑ обидва |
+| A (у серії чи групі) | автовибір найкращого кадру |
+| C (у серії чи групі) | порівняти попарно: ← лівий, → правий, ↑ обидва |
+| D або ⌘⇧D | схожі кадри по всьому фільтру (↑↓ групи, ⇧A автовибір у всіх) |
 | ⌘⌫ | відкрити чергу на видалення |
 | ⌘⇧S | статистика |
 | ? або ⌘/ | усі клавіші й жести |
@@ -81,8 +87,8 @@ open PhotoSwipe.xcodeproj    # далі ⌘R у Xcode
 
 ```sh
 xcodegen generate
-xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Debug -derivedDataPath build build
-open build/Build/Products/Debug/PhotoSwipe.app
+xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Debug -derivedDataPath build.noindex build
+open build.noindex/Build/Products/Debug/PhotoSwipe.app
 ```
 
 Застосунок підписується локально («Sign to Run Locally»), тож Apple Developer акаунт не потрібен.
@@ -103,8 +109,8 @@ Xcode потрібен лише один раз, щоб зібрати заст�
 
 ```sh
 xcodegen generate
-xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Release -derivedDataPath build build
-cp -R build/Build/Products/Release/PhotoSwipe.app /Applications/
+xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Release -derivedDataPath build.noindex build
+cp -R build.noindex/Build/Products/Release/PhotoSwipe.app /Applications/
 ```
 
 Застосунок не оновлюється сам: після змін у коді збери його й скопіюй знову. Під час першого запуску з `/Applications` macOS може ще раз запитати доступ до Photos, бо в цієї копії інший локальний підпис.
@@ -120,7 +126,7 @@ cp -R build/Build/Products/Release/PhotoSwipe.app /Applications/
 
 ## Тести
 
-Unit-тести на Swift Testing покривають журнал рішень (`DecisionStore`), фільтр (`FilterState`), пороги якості (`QualityMetrics`) і темп сеансу (`SessionStats`). Вони не запускають застосунок і не потребують доступу до Photos.
+Unit-тести на Swift Testing покривають журнал рішень (`DecisionStore`), фільтр (`FilterState`), пороги якості (`QualityMetrics`), темп сеансу (`SessionStats`), автовибір (`AutoMark`), групування схожих (`SimilarGrouping`) і синхронізацію альбому (`AlbumSync`). Вони не запускають застосунок і не потребують доступу до Photos.
 
 ```sh
 xcodegen generate
@@ -134,7 +140,7 @@ xcodebuild test -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -destination 'p
 - На екрані черги перемикач **«Сухий прогін»** вмикається при кожному запуску. Поки він увімкнений, кнопка лише показує, що й скільки ГБ було б видалено, і нічого не змінює.
 - Реальне видалення — один виклик PhotoKit на всю чергу: macOS показує одне системне підтвердження, а фото йдуть у **Recently Deleted**, де їх можна відновити протягом 30 днів, на Маку й на iPhone.
 - Перший раз перевір на кількох свідомо непотрібних скріншотах.
-- Бібліотеку Photos змінює лише `ChangeService`: «обране» і видалення черги.
+- Бібліотеку Photos змінює лише `ChangeService`: «обране», вміст альбому «PhotoSwipe Trash» (лише додає й прибирає кадри з альбому, фото при цьому не видаляються) і видалення черги.
 
 ## Де зберігаються дані
 
@@ -145,6 +151,7 @@ xcodebuild test -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -destination 'p
   decisions.jsonl   рішення (журнал, стискається під час запуску)
   sizes.json        кеш розмірів файлів для сортування й фільтра за розміром
   quality.json      кеш оцінок якості (різкість, яскравість, естетика)
+  prints.plist      кеш відбитків Vision для пошуку схожих кадрів
 ```
 
 Щоб почати перегляд з нуля, закрий застосунок і видали `decisions.jsonl`. Самі фото це не зачепить.
@@ -155,10 +162,11 @@ xcodebuild test -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -destination 'p
 PhotoSwipe/
   App/        точка входу, Info.plist, entitlements, іконка
   Views/      головне вікно, бічна панель, черга, серії й порівняння, стрічка превʼю,
-              зум, свайпи, розкадровка, статистика, підказка з клавішами
-  Model/      ReviewModel (стан перегляду), Decision, FilterState, QualityMetrics, SessionStats
+              схожі кадри, зум, свайпи, розкадровка, статистика, підказка з клавішами
+  Model/      ReviewModel (стан перегляду), Decision, FilterState, QualityMetrics, SessionStats,
+              AutoMark, SimilarGrouping, SimilarScan, AlbumSync
   Services/   LibraryService, ImageLoader, ChangeService, DecisionStore, QualityService, SimilarityService
-PhotoSwipeTests/    unit-тести DecisionStore, FilterState, QualityMetrics, SessionStats
+PhotoSwipeTests/    unit-тести DecisionStore, FilterState, QualityMetrics, SessionStats, AutoMark, SimilarGrouping, AlbumSync
 scripts/
   make-icon.swift   генерує іконку застосунку
 project.yml         опис проєкту для XcodeGen
@@ -181,6 +189,7 @@ swift scripts/make-icon.swift PhotoSwipe/App/Assets.xcassets/AppIcon.appiconset
 - Зум вантажить повну версію одного фото (до 8192 px), зокрема з iCloud. Це єдиний виняток із правила «не запитувати оригінали».
 - Підказки якості — евристика на мініатюрах 512 px (дисперсія лапласіана, яскравість, на macOS 15+ ще естетична оцінка Vision). Пороги приблизні, остаточне рішення за тобою. Перший аналіз бібліотеки триває кілька хвилин.
 - Розкадровка будується лише для відео, які вже є на Маку; для відео тільки в iCloud її немає, щоб не завантажувати гігабайти без запиту.
-- Схожість за вмістом шукається лише при порядку за датою і в межах хвилини між кадрами.
+- Бейдж серії під час перегляду шукає схожість лише при порядку за датою і в межах хвилини. Вікно «Схожі кадри» порівнює лише сусідні за часом фото в межах вибраного проміжку (до 1 год), тож однакові фото, зняті в різні дні, воно не знайде.
+- Кеш відбитків для великої бібліотеки займає десятки МБ.
 - Назву місця не показано, лише координати з посиланням на Карти: для геокодування застосунку знадобився б доступ до мережі.
-- Застосунок не шукає дублікати (для цього є Duplicates у самих Photos), не редагує фото і працює лише з бібліотекою Photos.
+- Точні копії, зняті в різні дні, краще шукати через Duplicates у самих Photos. Застосунок не редагує фото і працює лише з бібліотекою Photos.

@@ -12,7 +12,8 @@ struct QueueView: View {
         @Bindable var model = model
 
         VStack(spacing: 0) {
-            header(dryRun: $model.dryRun)
+            header(dryRun: $model.dryRun, album: $model.queueAlbumEnabled)
+            if model.queueAlbumEnabled { albumStatus }
             Divider()
             if model.queueItems.isEmpty {
                 ContentUnavailableView("Черга порожня", systemImage: "trash.slash",
@@ -43,7 +44,7 @@ struct QueueView: View {
         }
     }
 
-    private func header(dryRun: Binding<Bool>) -> some View {
+    private func header(dryRun: Binding<Bool>, album: Binding<Bool>) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
             Text("Черга на видалення")
                 .font(.title2.bold())
@@ -51,11 +52,37 @@ struct QueueView: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             Spacer()
+            Toggle("Альбом у Photos", isOn: album)
+                .toggleStyle(.switch)
+                .help("Тримати в Photos альбом «\(AlbumSync.albumTitle)» з тими самими кадрами, що й у черзі")
             Toggle("Сухий прогін", isOn: dryRun)
                 .toggleStyle(.switch)
                 .help("Увімкнено — кнопка лише показує, що було б видалено")
         }
         .padding(16)
+    }
+
+    private var albumStatus: some View {
+        HStack(spacing: 8) {
+            switch model.albumState {
+            case .off, .syncing:
+                ProgressView().controlSize(.small)
+                Text("Альбом «\(AlbumSync.albumTitle)»: синхронізую…")
+            case let .synced(count):
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Альбом «\(AlbumSync.albumTitle)»: \(count.formatted()) елементів · синхронізовано")
+            case let .failed(message):
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text("Альбом не синхронізовано: \(message)").foregroundStyle(.orange)
+            }
+            Spacer()
+            Button("Відкрити Photos") { model.openPhotos() }
+                .controlSize(.small)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
     }
 
     private var footer: some View {

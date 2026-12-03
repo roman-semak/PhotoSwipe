@@ -28,9 +28,10 @@ struct CompareView: View {
             }
             .padding(16)
             Divider()
+            let best = GroupBest([items[leader], items[challenger]])
             HStack(spacing: 2) {
-                ComparePane(item: items[leader], zoom: zoom, caption: "← цей")
-                ComparePane(item: items[challenger], zoom: zoom, caption: "цей →")
+                ComparePane(item: items[leader], zoom: zoom, caption: "← цей", best: best)
+                ComparePane(item: items[challenger], zoom: zoom, caption: "цей →", best: best)
             }
             .background(Color.black)
             Divider()
@@ -87,24 +88,32 @@ private struct ComparePane: View {
     let item: ReviewModel.SeriesItem
     let zoom: ZoomState
     let caption: String
+    let best: GroupBest
     @State private var image: NSImage?
     @State private var requestID: PHImageRequestID?
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if let image {
-                ZoomableImage(image: image, pixelWidth: CGFloat(item.asset.pixelWidth), zoom: zoom)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                if let image {
+                    ZoomableImage(image: image, pixelWidth: CGFloat(item.asset.pixelWidth), zoom: zoom)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Text(caption + (item.asset.creationDate.map { " · " + $0.formatted(date: .omitted, time: .standard) } ?? ""))
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(10)
             }
-            Text(caption + (item.asset.creationDate.map { " · " + $0.formatted(date: .omitted, time: .standard) } ?? ""))
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Метадані двох кадрів поруч: краще значення зеленим.
+            MetaLine(item: item, best: best)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: item.id) {
             if let requestID { model.cancelDisplayImage(requestID) }
             image = nil

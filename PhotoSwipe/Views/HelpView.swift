@@ -42,8 +42,17 @@ enum KeyHelp {
         ]),
         Section(title: "Серії", items: [
             Item(keys: "B", action: "відкрити серію схожих кадрів"),
+            Item(keys: "A", action: "автовибір найкращого кадру"),
             Item(keys: "C", action: "порівняти кадри серії попарно"),
             Item(keys: "← → ↑ у порівнянні", action: "лівий / правий / обидва"),
+        ]),
+        Section(title: "Схожі кадри", items: [
+            Item(keys: "D або ⌘⇧D", action: "знайти схожі по всьому фільтру"),
+            Item(keys: "↑ ↓", action: "попередня / наступна група"),
+            Item(keys: "клік", action: "залишити / прибрати кадр"),
+            Item(keys: "A / ⇧A", action: "автовибір у групі / у всіх"),
+            Item(keys: "C", action: "порівняти групу попарно"),
+            Item(keys: "↩", action: "застосувати до всіх груп"),
         ]),
         Section(title: "Вікна", items: [
             Item(keys: "⌘⌫", action: "черга на видалення"),
@@ -92,6 +101,6 @@ struct HelpView: View {
             }
             .padding(16)
         }
-        .frame(width: 720, height: 520)
+        .frame(width: 760, height: 600)
     }
 }

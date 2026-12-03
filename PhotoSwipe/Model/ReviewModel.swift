@@ -83,7 +83,9 @@ final class ReviewModel {
     /// Позиція показу → розмір, якщо розміри вже рахувались для цього списку.
     @ObservationIgnored private var sizesByPosition: [Int64]?
     /// Елементи в черзі на видалення, які ще існують у бібліотеці (уся бібліотека, не лише фільтр).
-    @ObservationIgnored private var queued: [String: Int64] = [:]
+    @ObservationIgnored private var queued: [String: Int64] = [:] {
+        didSet { scheduleAlbumSync() }
+    }
     /// Фільтр, з яким побудовано поточний список.
     @ObservationIgnored private var builtFilter: FilterState?
 
@@ -427,7 +429,19 @@ final class ReviewModel {
         let id: String
         let asset: PHAsset
         let decision: Decision?
+        var bytes: Int64 = 0
+        var quality: QualityMetrics?
+
+        var pixels: Int { asset.pixelWidth * asset.pixelHeight }
+
+        var candidate: AutoMark.Candidate {
+            AutoMark.Candidate(id: id, pixels: pixels, bytes: bytes, date: asset.creationDate,
+                               isFavorite: asset.isFavorite || decision?.kind == .favorite, quality: quality)
+        }
     }
+
+    /// Вікно «Схожі кадри» (пошук по всій вибірці).
+    let similarScan = SimilarScan()
 
     /// Позиції серії, до якої належить поточний кадр (≥ 2 кадри), інакше порожньо.
     private(set) var series: [Int] = []
@@ -510,10 +524,44 @@ final class ReviewModel {
     func openSeries() {
         guard series.count >= 2, let current = currentAsset else { return }
         seriesItems = series.compactMap { position in
-            asset(at: position).map { SeriesItem(id: $0.localIdentifier, asset: $0, decision: store.decision(for: $0.localIdentifier)) }
+            asset(at: position).map(makeSeriesItem)
         }
         seriesKeep = [current.localIdentifier]
+        seriesBestId = nil
         isSeriesPresented = true
+        analyzeSeriesQuality()
+    }
+
+    /// Кадр, який автовибір вважає найкращим (зірочка в сітці).
+    private(set) var seriesBestId: String?
+
+    /// A: залишити найкращий кадр серії за правилом автовибору (і обране, якщо так налаштовано).
+    func autoMarkSeries() {
+        let candidates = seriesItems.map(\.candidate)
+        let settings = similarScan.settings
+        seriesBestId = AutoMark.best(candidates, rule: settings.rule)?.id
+        seriesKeep = AutoMark.keep(candidates, rule: settings.rule, keepFavorites: settings.keepFavorites)
+    }
+
+    private func makeSeriesItem(_ asset: PHAsset) -> SeriesItem {
+        let id = asset.localIdentifier
+        return SeriesItem(id: id, asset: asset, decision: store.decision(for: id),
+                          bytes: LibraryService.fileSize(of: asset), quality: quality.metrics(for: id))
+    }
+
+    /// Дораховує якість кадрів серії, яких ще немає в кеші (для автовибору і порівняння).
+    private func analyzeSeriesQuality() {
+        let missing = seriesItems.filter { $0.quality == nil }.map(\.asset)
+        guard !missing.isEmpty else { return }
+        Task { [weak self] in
+            for asset in missing {
+                guard let self, self.isSeriesPresented else { return }
+                guard let metrics = await self.quality.analyze(asset) else { continue }
+                if let i = self.seriesItems.firstIndex(where: { $0.id == asset.localIdentifier }) {
+                    self.seriesItems[i].quality = metrics
+                }
+            }
+        }
     }
 
     func toggleSeriesKeep(_ id: String) {
@@ -539,6 +587,193 @@ final class ReviewModel {
         let last = seriesItems.last.flatMap { positionById[$0.id] } ?? (index ?? 0)
         isSeriesPresented = false
         index = nextVisible(from: last + 1)
+        show()
+    }
+
+    // MARK: - Схожі кадри по всій вибірці
+
+    /// Скільки зображень аналізувати одночасно під час пошуку.
+    private static let scanConcurrency = 4
+
+    func openSimilar() {
+        guard library.assets != nil else { return }
+        similarScan.isPresented = true
+        // Новий фільтр або бібліотека змінилась — шукаємо заново.
+        if similarScan.phase == .idle || similarScan.scannedKey != similarKey { startSimilarScan() }
+    }
+
+    /// Шукає групи схожих фото в поточному фільтрі. Відбитки й оцінки якості кешуються,
+    /// тож повторний пошук з іншими налаштуваннями майже миттєвий.
+    func startSimilarScan() {
+        similarScan.task?.cancel()
+        guard let fetch = library.assets else { return }
+        let settings = similarScan.settings
+        similarScan.scannedKey = similarKey
+        similarScan.groups = []
+        similarScan.selection = nil
+        similarScan.phase = .scanning("Збираю фото…", nil)
+        similarScan.task = Task { [weak self] in
+            await self?.runSimilarScan(fetch, settings: settings)
+        }
+    }
+
+    private var similarKey: String { "\(library.version)|\(filter.summary)|\(filter.albumId ?? "")" }
+
+    func cancelSimilarScan() {
+        similarScan.task?.cancel()
+        similarScan.task = nil
+        if similarScan.isScanning { similarScan.phase = .idle }
+    }
+
+    private func runSimilarScan(_ fetch: PHFetchResult<PHAsset>, settings: SimilarGrouping.Settings) async {
+        let started = ContinuousClock.now
+        let photos: [PHAsset] = await Task.detached(priority: .userInitiated) {
+            var result: [PHAsset] = []
+            result.reserveCapacity(fetch.count)
+            for i in 0..<fetch.count {
+                let asset = fetch.object(at: i)
+                if asset.mediaType == .image, asset.creationDate != nil { result.append(asset) }
+            }
+            result.sort { $0.creationDate! < $1.creationDate! }
+            return result
+        }.value
+        guard !Task.isCancelled else { return }
+        similarScan.scannedCount = photos.count
+
+        let dates = photos.map { $0.creationDate! }
+        let pairs = SimilarGrouping.pairsNeedingDistance(dates: dates, window: settings.window)
+
+        // 1. Відбитки для кадрів, які мають сусіда в межах інтервалу.
+        var needed = Set<Int>()
+        for i in pairs { needed.insert(i); needed.insert(i + 1) }
+        let known = await similarity.knownIds()
+        let missing = needed.sorted().map { photos[$0] }.filter { !known.contains($0.localIdentifier) }
+        await analyzeForScan(missing, prints: true, title: "Аналізую вміст")
+        guard !Task.isCancelled else { return }
+
+        // 2. Схожість сусідніх пар.
+        similarScan.phase = .scanning("Порівнюю сусідні кадри…", nil)
+        var distances: [Int: Float] = [:]
+        for (k, i) in pairs.enumerated() {
+            if Task.isCancelled { return }
+            distances[i] = await similarity.storedDistance(photos[i].localIdentifier, photos[i + 1].localIdentifier)
+            if k % 500 == 0 { similarScan.phase = .scanning("Порівнюю сусідні кадри…", Double(k) / Double(pairs.count)) }
+        }
+        let ranges = SimilarGrouping.groups(dates: dates, window: settings.window,
+                                            threshold: settings.level.threshold) { distances[$0] }
+
+        // 3. Групи; за потреби без тих, де все вже вирішено.
+        var members = ranges.map { Array(photos[$0]) }
+        if settings.skipDecided {
+            members = members.filter { group in
+                group.contains { asset in
+                    let kind = store.decision(for: asset.localIdentifier)?.kind
+                    return kind == nil || kind == .skip
+                }
+            }
+        }
+
+        // 4. Якість кадрів груп, яких ще немає в кеші (для автовибору).
+        let needQuality = members.joined().filter { quality.metrics(for: $0.localIdentifier) == nil }
+        await analyzeForScan(Array(needQuality), prints: false, title: "Оцінюю якість")
+        guard !Task.isCancelled else { return }
+
+        similarScan.phase = .scanning("Рахую розміри…", nil)
+        let flat = Array(members.joined())
+        let sizes: [Int64] = await Task.detached(priority: .userInitiated) {
+            flat.map { LibraryService.fileSize(of: $0) }
+        }.value
+        guard !Task.isCancelled else { return }
+
+        var offset = 0
+        var groups: [SimilarScan.Group] = []
+        for group in members {
+            let items = group.enumerated().map { k, asset in
+                let id = asset.localIdentifier
+                return SeriesItem(id: id, asset: asset, decision: store.decision(for: id),
+                                  bytes: sizes[offset + k], quality: quality.metrics(for: id))
+            }
+            offset += group.count
+            groups.append(SimilarScan.Group(id: items[0].id, items: items, keep: []))
+        }
+        similarScan.groups = groups
+        similarScan.autoMarkAll()
+        similarScan.selection = groups.first?.id
+        similarScan.phase = .done
+        let ms = Int((ContinuousClock.now - started) / .milliseconds(1))
+        log.info("similar: \(groups.count, privacy: .public) groups from \(photos.count, privacy: .public) photos in \(ms, privacy: .public) ms")
+    }
+
+    /// Одне зображення 512 px на кадр: з нього відбиток схожості (якщо треба) і оцінка якості (якщо її немає).
+    private func analyzeForScan(_ assets: [PHAsset], prints: Bool, title: String) async {
+        guard !assets.isEmpty else { return }
+        let needQuality = Set(assets.map(\.localIdentifier).filter { quality.metrics(for: $0) == nil })
+        let total = assets.count
+        var done = 0
+        similarScan.phase = .scanning("\(title)… 0 із \(total.formatted())", 0)
+
+        await withTaskGroup(of: (String, Data?, QualityMetrics?).self) { group in
+            var next = 0
+            func addNext() {
+                guard next < assets.count else { return }
+                let asset = assets[next]
+                let wantsQuality = needQuality.contains(asset.localIdentifier)
+                next += 1
+                group.addTask {
+                    let id = asset.localIdentifier
+                    guard !Task.isCancelled, let image = await ImageLoader.analysisImage(for: asset) else {
+                        return (id, nil, nil)
+                    }
+                    let print = prints ? SimilarityService.makePrint(from: image) : nil
+                    let metrics = wantsQuality ? await QualityAnalyzer.analyze(image) : nil
+                    return (id, print, metrics)
+                }
+            }
+            for _ in 0..<Self.scanConcurrency { addNext() }
+            for await (id, print, metrics) in group {
+                if let print { await similarity.store(id, print) }
+                if let metrics { quality.store(id, metrics) }
+                done += 1
+                if done % 10 == 0 || done == total {
+                    similarScan.phase = .scanning("\(title)… \(done.formatted()) із \(total.formatted())",
+                                                  Double(done) / Double(total))
+                }
+                if done % 500 == 0 {
+                    await similarity.flush()
+                    quality.flush()
+                }
+                if Task.isCancelled { group.cancelAll() } else { addNext() }
+            }
+        }
+        await similarity.flush()
+        quality.flush()
+        qualityVersion += 1
+    }
+
+    /// Записує рішення всіх груп однією дією (⌘Z): вибрані — «залишити», решта — у чергу.
+    func applySimilar() {
+        let groups = similarScan.groups
+        guard let first = groups.first?.items.first else { return }
+        var decisions: [(Decision, wasFavorite: Bool?)] = []
+        let now = Date.now
+        for group in groups {
+            for item in group.items {
+                if group.keep.contains(item.id) {
+                    if item.decision?.kind == .favorite || item.decision?.kind == .keep { continue }
+                    decisions.append((Decision(assetId: item.id, kind: .keep, decidedAt: now), nil))
+                } else {
+                    if item.decision?.kind == .delete { continue }
+                    decisions.append((Decision(assetId: item.id, kind: .delete, decidedAt: now, bytes: item.bytes), nil))
+                }
+            }
+        }
+        commit(decisions, focusId: first.id)
+        log.info("similar: applied \(decisions.count, privacy: .public) decisions")
+        similarScan.groups = []
+        similarScan.selection = nil
+        similarScan.phase = .idle
+        similarScan.isPresented = false
+        if let index, !isVisible(index) { self.index = nextVisible(from: index) }
         show()
     }
 
@@ -608,6 +843,68 @@ final class ReviewModel {
 
     /// Сухий прогін: кнопка лише показує, що було б видалено. Типово увімкнено при кожному запуску.
     var dryRun = true
+
+    // MARK: - Альбом «PhotoSwipe Trash» (дзеркало черги)
+
+    enum AlbumState: Equatable {
+        case off, syncing, synced(Int), failed(String)
+    }
+
+    private static let queueAlbumKey = "queueAlbum"
+    private static let queueAlbumIdKey = "queueAlbumId"
+
+    /// Тримати в Photos альбом з тими самими кадрами, що й у черзі.
+    var queueAlbumEnabled = UserDefaults.standard.bool(forKey: queueAlbumKey) {
+        didSet {
+            UserDefaults.standard.set(queueAlbumEnabled, forKey: Self.queueAlbumKey)
+            if queueAlbumEnabled { scheduleAlbumSync(delay: .zero) } else { albumState = .off }
+        }
+    }
+
+    private(set) var albumState: AlbumState = .off
+    @ObservationIgnored private var albumSyncPending = false
+    @ObservationIgnored private var albumSyncAgain = false
+
+    /// Синхронізація збирає зміни черги за 1,5 с і робить одну транзакцію.
+    private func scheduleAlbumSync(delay: Duration = .milliseconds(1500)) {
+        guard queueAlbumEnabled, library.hasAccess else { return }
+        guard !albumSyncPending else {
+            albumSyncAgain = true
+            return
+        }
+        albumSyncPending = true
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            await self?.syncAlbum()
+        }
+    }
+
+    private func syncAlbum() async {
+        albumSyncAgain = false
+        guard queueAlbumEnabled else {
+            albumSyncPending = false
+            return
+        }
+        albumState = .syncing
+        let savedId = UserDefaults.standard.string(forKey: Self.queueAlbumIdKey)
+        do {
+            let report = try await changes.syncAlbum(albumId: savedId, wanted: Set(queued.keys))
+            UserDefaults.standard.set(report.albumId, forKey: Self.queueAlbumIdKey)
+            if queueAlbumEnabled { albumState = .synced(report.count) }
+        } catch {
+            log.error("album sync failed: \(error.localizedDescription, privacy: .public)")
+            if queueAlbumEnabled { albumState = .failed(error.localizedDescription) }
+        }
+        albumSyncPending = false
+        // Черга змінилась, поки йшла синхронізація, — ще раз.
+        if albumSyncAgain { scheduleAlbumSync() }
+    }
+
+    func openPhotos() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Photos") {
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+        }
+    }
     var isQueuePresented = false
     private(set) var queueItems: [QueueItem] = []
     private(set) var isDeleting = false

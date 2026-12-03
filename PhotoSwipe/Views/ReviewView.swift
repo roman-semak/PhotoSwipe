@@ -45,6 +45,13 @@ struct ReviewView: View {
             .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
             .toolbar {
                 Button {
+                    model.openSimilar()
+                } label: {
+                    Label("Схожі кадри", systemImage: "square.stack.3d.down.right")
+                }
+                .help("Схожі кадри по всьому фільтру (D, ⌘⇧D)")
+                .disabled(model.isPreparing)
+                Button {
                     model.isStatsPresented = true
                 } label: {
                     Label("Статистика", systemImage: "chart.bar.xaxis")
@@ -68,6 +75,13 @@ struct ReviewView: View {
         }
         .sheet(isPresented: $model.isSeriesPresented, onDismiss: { isFocused = true }) {
             SeriesView()
+        }
+        .sheet(isPresented: Binding(get: { model.similarScan.isPresented },
+                                    set: { model.similarScan.isPresented = $0 }), onDismiss: {
+            model.cancelSimilarScan()
+            isFocused = true
+        }) {
+            SimilarView()
         }
         .sheet(isPresented: $model.isHelpPresented, onDismiss: { isFocused = true }) {
             HelpView()
@@ -121,6 +135,8 @@ struct ReviewView: View {
             model.toggleInfo()
         case "b", "и":
             model.openSeries()
+        case "d", "в":
+            model.openSimilar()
         case "z", "я":
             withAnimation(.easeOut(duration: 0.2)) { model.zoom.toggle() }
         case "0":
