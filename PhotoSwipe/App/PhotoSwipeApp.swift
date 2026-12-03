@@ -1,0 +1,36 @@
+import SwiftUI
+
+@main
+struct PhotoSwipeApp: App {
+    @State private var library: LibraryService
+    @State private var review: ReviewModel
+
+    init() {
+        let library = LibraryService()
+        _library = State(initialValue: library)
+        _review = State(initialValue: ReviewModel(library: library))
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(library)
+                .environment(review)
+                .frame(minWidth: 1000, minHeight: 600)
+        }
+        .commands {
+            // ⌘Z у меню Edit: скасовує останнє рішення.
+            CommandGroup(replacing: .undoRedo) {
+                Button("Скасувати рішення") { review.undo() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!review.canUndo)
+            }
+            CommandGroup(after: .undoRedo) {
+                Divider()
+                Button("Черга на видалення…") { review.openQueue() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .disabled(!library.hasAccess || review.isPreparing || review.isQueuePresented)
+            }
+        }
+    }
+}
