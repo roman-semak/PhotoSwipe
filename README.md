@@ -79,6 +79,17 @@ sudo xcodebuild -license accept
 xcodebuild -runFirstLaunch
 ```
 
+## Тести
+
+Unit-тести на Swift Testing покривають журнал рішень (`DecisionStore`) і фільтр (`FilterState`). Вони не запускають застосунок і не потребують доступу до Photos.
+
+```sh
+xcodegen generate
+xcodebuild test -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -destination 'platform=macOS'
+```
+
+У Xcode — ⌘U.
+
 ## Безпечне видалення
 
 - На екрані черги перемикач **«Сухий прогін»** вмикається при кожному запуску. Поки він увімкнений, кнопка лише показує, що й скільки ГБ було б видалено, і нічого не змінює.
@@ -106,6 +117,7 @@ PhotoSwipe/
   Views/      головне вікно, бічна панель, черга, серії, стрічка превʼю
   Model/      ReviewModel (стан перегляду), Decision, FilterState
   Services/   LibraryService, ImageLoader, ChangeService, DecisionStore
+PhotoSwipeTests/    unit-тести DecisionStore і FilterState
 scripts/
   make-icon.swift   генерує іконку застосунку
 project.yml         опис проєкту для XcodeGen
