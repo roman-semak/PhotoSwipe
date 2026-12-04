@@ -54,6 +54,13 @@ enum KeyHelp {
             Item(keys: "C", action: "порівняти групу попарно"),
             Item(keys: "↩", action: "застосувати до всіх груп"),
         ]),
+        Section(title: "Порівняння з папкою", items: [
+            Item(keys: "⌘⇧F", action: "знайти копії між Photos і папкою"),
+            Item(keys: "↑ ↓", action: "попередня / наступна група"),
+            Item(keys: "клік", action: "залишити / прибрати копію"),
+            Item(keys: "A / ⇧A", action: "автовибір у групі / у всіх"),
+            Item(keys: "⌘Z", action: "скасувати, зокрема повернути файли з Кошика"),
+        ]),
         Section(title: "Вікна", items: [
             Item(keys: "⌘⌫", action: "черга на видалення"),
             Item(keys: "⌘⇧S", action: "статистика"),

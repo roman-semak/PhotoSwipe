@@ -83,6 +83,13 @@ struct ReviewView: View {
         }) {
             SimilarView()
         }
+        .sheet(isPresented: Binding(get: { model.folderCompare.isPresented },
+                                    set: { model.folderCompare.isPresented = $0 }), onDismiss: {
+            model.cancelFolderCompare()
+            isFocused = true
+        }) {
+            FolderCompareView()
+        }
         .sheet(isPresented: $model.isHelpPresented, onDismiss: { isFocused = true }) {
             HelpView()
         }

@@ -33,6 +33,9 @@ struct PhotoSwipeApp: App {
                 Button("Схожі кадри…") { review.openSimilar() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(!library.hasAccess || review.isPreparing)
+                Button("Порівняти з папкою…") { review.openFolderCompare() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .disabled(!library.hasAccess || review.isPreparing)
                 Button("Статистика…") { review.isStatsPresented = true }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(!library.hasAccess)

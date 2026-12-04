@@ -44,12 +44,15 @@ targets:
       - path: PhotoSwipeTests
       - path: PhotoSwipe/Model/AlbumSync.swift
       - path: PhotoSwipe/Model/AutoMark.swift
+      - path: PhotoSwipe/Model/CrossMatch.swift
       - path: PhotoSwipe/Model/Decision.swift
+      - path: PhotoSwipe/Model/FolderItem.swift
       - path: PhotoSwipe/Model/FilterState.swift
       - path: PhotoSwipe/Model/QualityMetrics.swift
       - path: PhotoSwipe/Model/SessionStats.swift
       - path: PhotoSwipe/Model/SimilarGrouping.swift
       - path: PhotoSwipe/Services/DecisionStore.swift
+      - path: PhotoSwipe/Services/FolderService.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.photoswipe.PhotoSwipeTests

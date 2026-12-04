@@ -32,6 +32,8 @@ final class ReviewModel {
         }
 
         let changes: [Change]
+        /// Файли з папки, переміщені в Кошик цією ж дією: ⌘Z повертає їх на місце.
+        var trashed: [FolderService.TrashedFile] = []
         /// Елемент, який показати після скасування.
         let focusId: String
     }
@@ -329,8 +331,9 @@ final class ReviewModel {
     }
 
     /// Записує рішення одним пакетом і кладе їх у стек undo як одну дію.
-    private func commit(_ decisions: [(Decision, wasFavorite: Bool?)], focusId: String) {
-        guard !decisions.isEmpty else { return }
+    private func commit(_ decisions: [(Decision, wasFavorite: Bool?)], trashed: [FolderService.TrashedFile] = [],
+                        focusId: String) {
+        guard !decisions.isEmpty || !trashed.isEmpty else { return }
         var undoChanges: [UndoEntry.Change] = []
         undoChanges.reserveCapacity(decisions.count)
         for (decision, wasFavorite) in decisions {
@@ -343,7 +346,7 @@ final class ReviewModel {
         for (decision, _) in decisions { sessionDecided.insert(decision.assetId) }
         decisionsVersion += 1
 
-        undoStack.append(UndoEntry(changes: undoChanges, focusId: focusId))
+        undoStack.append(UndoEntry(changes: undoChanges, trashed: trashed, focusId: focusId))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
     }
 
@@ -359,6 +362,14 @@ final class ReviewModel {
         }
         save { try store.write(entry.changes.map { ($0.assetId, $0.previous) }) }
         decisionsVersion += 1
+
+        if !entry.trashed.isEmpty {
+            let failed = FolderService.restore(entry.trashed)
+            message = failed.isEmpty
+                ? "Повернуто з Кошика: \(entry.trashed.count.formatted()) файлів"
+                : "Не вдалося повернути з Кошика \(failed.count.formatted()) із \(entry.trashed.count.formatted()) файлів. Вони лишились у Кошику."
+            if folderCompare.isPresented, folderCompare.phase == .done { startFolderCompare() }
+        }
 
         // Фото могло випасти з фільтра або зникнути з бібліотеки — тоді рішення все одно відкочено.
         if let position = positionById[entry.focusId] {
@@ -648,7 +659,7 @@ final class ReviewModel {
         for i in pairs { needed.insert(i); needed.insert(i + 1) }
         let known = await similarity.knownIds()
         let missing = needed.sorted().map { photos[$0] }.filter { !known.contains($0.localIdentifier) }
-        await analyzeForScan(missing, prints: true, title: "Аналізую вміст")
+        await analyzeForScan(missing.map(AnalysisJob.asset), prints: true, title: "Аналізую вміст", report: reportSimilar)
         guard !Task.isCancelled else { return }
 
         // 2. Схожість сусідніх пар.
@@ -675,7 +686,7 @@ final class ReviewModel {
 
         // 4. Якість кадрів груп, яких ще немає в кеші (для автовибору).
         let needQuality = members.joined().filter { quality.metrics(for: $0.localIdentifier) == nil }
-        await analyzeForScan(Array(needQuality), prints: false, title: "Оцінюю якість")
+        await analyzeForScan(needQuality.map(AnalysisJob.asset), prints: false, title: "Оцінюю якість", report: reportSimilar)
         guard !Task.isCancelled else { return }
 
         similarScan.phase = .scanning("Рахую розміри…", nil)
@@ -704,24 +715,49 @@ final class ReviewModel {
         log.info("similar: \(groups.count, privacy: .public) groups from \(photos.count, privacy: .public) photos in \(ms, privacy: .public) ms")
     }
 
+    /// Що аналізувати: фото з бібліотеки або файл із папки (ключ кешу — `FolderItem.key`).
+    private enum AnalysisJob: Sendable {
+        case asset(PHAsset)
+        case file(key: String, url: URL)
+
+        var id: String {
+            switch self {
+            case let .asset(asset): asset.localIdentifier
+            case let .file(key, _): key
+            }
+        }
+
+        func image() async -> CGImage? {
+            switch self {
+            case let .asset(asset): await ImageLoader.analysisImage(for: asset)
+            case let .file(_, url): FolderService.thumbnail(url, side: QualityAnalyzer.side)
+            }
+        }
+    }
+
+    private func reportSimilar(_ text: String, _ progress: Double?) {
+        similarScan.phase = .scanning(text, progress)
+    }
+
     /// Одне зображення 512 px на кадр: з нього відбиток схожості (якщо треба) і оцінка якості (якщо її немає).
-    private func analyzeForScan(_ assets: [PHAsset], prints: Bool, title: String) async {
-        guard !assets.isEmpty else { return }
-        let needQuality = Set(assets.map(\.localIdentifier).filter { quality.metrics(for: $0) == nil })
-        let total = assets.count
+    private func analyzeForScan(_ jobs: [AnalysisJob], prints: Bool, title: String,
+                                report: (String, Double?) -> Void) async {
+        guard !jobs.isEmpty else { return }
+        let needQuality = Set(jobs.map(\.id).filter { quality.metrics(for: $0) == nil })
+        let total = jobs.count
         var done = 0
-        similarScan.phase = .scanning("\(title)… 0 із \(total.formatted())", 0)
+        report("\(title)… 0 із \(total.formatted())", 0)
 
         await withTaskGroup(of: (String, Data?, QualityMetrics?).self) { group in
             var next = 0
             func addNext() {
-                guard next < assets.count else { return }
-                let asset = assets[next]
-                let wantsQuality = needQuality.contains(asset.localIdentifier)
+                guard next < jobs.count else { return }
+                let job = jobs[next]
+                let wantsQuality = needQuality.contains(job.id)
                 next += 1
                 group.addTask {
-                    let id = asset.localIdentifier
-                    guard !Task.isCancelled, let image = await ImageLoader.analysisImage(for: asset) else {
+                    let id = job.id
+                    guard !Task.isCancelled, let image = await job.image() else {
                         return (id, nil, nil)
                     }
                     let print = prints ? SimilarityService.makePrint(from: image) : nil
@@ -735,8 +771,7 @@ final class ReviewModel {
                 if let metrics { quality.store(id, metrics) }
                 done += 1
                 if done % 10 == 0 || done == total {
-                    similarScan.phase = .scanning("\(title)… \(done.formatted()) із \(total.formatted())",
-                                                  Double(done) / Double(total))
+                    report("\(title)… \(done.formatted()) із \(total.formatted())", Double(done) / Double(total))
                 }
                 if done % 500 == 0 {
                     await similarity.flush()
@@ -773,6 +808,216 @@ final class ReviewModel {
         similarScan.selection = nil
         similarScan.phase = .idle
         similarScan.isPresented = false
+        if let index, !isVisible(index) { self.index = nextVisible(from: index) }
+        show()
+    }
+
+    // MARK: - Порівняння з папкою
+
+    /// Вікно «Порівняти з папкою» (копії між бібліотекою і папкою на диску).
+    let folderCompare = FolderCompare()
+
+    func openFolderCompare() {
+        guard library.assets != nil else { return }
+        folderCompare.isPresented = true
+        if folderCompare.folder == nil {
+            switch FolderService.restoreFolder() {
+            case .none: break
+            case let .available(url): folderCompare.setFolder(url)
+            case let .unavailable(reason): folderCompare.folderProblem = reason
+            }
+        }
+        if folderCompare.folder != nil, folderCompare.phase == .idle { startFolderCompare() }
+    }
+
+    func chooseCompareFolder() {
+        guard let url = FolderService.pickFolder(startingAt: folderCompare.folder) else { return }
+        cancelFolderCompare()
+        folderCompare.setFolder(url)
+        startFolderCompare()
+    }
+
+    func startFolderCompare() {
+        folderCompare.task?.cancel()
+        guard let root = folderCompare.folder, let fetch = library.assets else { return }
+        guard FileManager.default.fileExists(atPath: root.path) else {
+            folderCompare.folderProblem = "Папка «\(root.lastPathComponent)» зараз недоступна. Можливо, диск відключено."
+            folderCompare.phase = .idle
+            return
+        }
+        folderCompare.folderProblem = nil
+        let settings = folderCompare.settings
+        folderCompare.groups = []
+        folderCompare.selection = nil
+        folderCompare.phase = .scanning("Читаю папку…", nil)
+        folderCompare.task = Task { [weak self] in
+            await self?.runFolderCompare(root: root, fetch: fetch, settings: settings)
+        }
+    }
+
+    func cancelFolderCompare() {
+        folderCompare.task?.cancel()
+        folderCompare.task = nil
+        if folderCompare.isScanning { folderCompare.phase = .idle }
+    }
+
+    private func reportFolder(_ text: String, _ progress: Double?) {
+        folderCompare.phase = .scanning(text, progress)
+    }
+
+    private func runFolderCompare(root: URL, fetch: PHFetchResult<PHAsset>, settings: FolderCompare.Settings) async {
+        let started = ContinuousClock.now
+        let compare = folderCompare
+
+        // 1. Файли папки з датами зйомки.
+        let scan = await Task.detached(priority: .userInitiated) {
+            FolderService.scan(root) { count in
+                Task { @MainActor in
+                    if compare.isScanning { compare.phase = .scanning("Читаю папку… \(count.formatted()) файлів", nil) }
+                }
+            }
+        }.value
+        guard !Task.isCancelled else { return }
+        let dated = scan.items.filter { $0.date != nil }
+        var summary = FolderCompare.Summary(files: scan.items.count, undated: scan.items.count - dated.count,
+                                            unreadable: scan.unreadable)
+
+        // 2. Фото бібліотеки (поточний фільтр) лише в діапазоні дат папки.
+        reportFolder("Збираю фото бібліотеки…", nil)
+        let dates = dated.compactMap(\.date)
+        let margin = CrossMatch.approximateTolerance
+        let photos: [PHAsset]
+        if let low = dates.min(), let high = dates.max() {
+            let from = low.addingTimeInterval(-margin), to = high.addingTimeInterval(margin)
+            photos = await Task.detached(priority: .userInitiated) {
+                var result: [PHAsset] = []
+                for i in 0..<fetch.count {
+                    let asset = fetch.object(at: i)
+                    guard asset.mediaType == .image, let date = asset.creationDate, date >= from, date <= to else { continue }
+                    result.append(asset)
+                }
+                return result
+            }.value
+        } else {
+            photos = []
+        }
+        guard !Task.isCancelled else { return }
+        summary.libraryPhotos = photos.count
+        let assetById = Dictionary(photos.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { a, _ in a })
+        let fileByKey = Dictionary(dated.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+
+        // 3. Пари-кандидати за датою.
+        let pairs = CrossMatch.candidatePairs(
+            library: photos.map { .init(id: $0.localIdentifier, date: $0.creationDate!) },
+            folder: dated.map { .init(id: $0.key, date: $0.date!, precision: $0.precision) }
+        )
+
+        // 4. Відбитки для всіх, хто має пару (з кешу, якщо вже пораховані).
+        var neededAssets = Set<String>(), neededFiles = Set<String>()
+        for pair in pairs { neededAssets.insert(pair.library); neededFiles.insert(pair.folder) }
+        let known = await similarity.knownIds()
+        let jobs = neededAssets.subtracting(known).compactMap { assetById[$0] }.map(AnalysisJob.asset)
+            + neededFiles.subtracting(known).compactMap { fileByKey[$0] }.map { AnalysisJob.file(key: $0.key, url: $0.url) }
+        await analyzeForScan(jobs, prints: true, title: "Аналізую вміст", report: reportFolder)
+        guard !Task.isCancelled else { return }
+
+        // 5. Схожість пар → групи.
+        reportFolder("Порівнюю…", nil)
+        var distances: [CrossMatch.Pair: Float] = [:]
+        for (k, pair) in pairs.enumerated() {
+            if Task.isCancelled { return }
+            distances[pair] = await similarity.storedDistance(pair.library, pair.folder)
+            if k % 500 == 0 { reportFolder("Порівнюю…", Double(k) / Double(max(pairs.count, 1))) }
+        }
+        let found = CrossMatch.groups(pairs: pairs, threshold: settings.level.threshold) { distances[$0] }
+
+        // 6. Якість (для автовибору) і розміри фото бібліотеки.
+        let qualityJobs = found.flatMap { group in
+            [assetById[group.library].map(AnalysisJob.asset)]
+                + group.folder.map { key in fileByKey[key].map { AnalysisJob.file(key: key, url: $0.url) } }
+        }
+        .compactMap { $0 }
+        .filter { quality.metrics(for: $0.id) == nil }
+        await analyzeForScan(qualityJobs, prints: false, title: "Оцінюю якість", report: reportFolder)
+        guard !Task.isCancelled else { return }
+
+        reportFolder("Рахую розміри…", nil)
+        let groupAssets = found.compactMap { assetById[$0.library] }
+        let sizes: [String: Int64] = await Task.detached(priority: .userInitiated) {
+            Dictionary(groupAssets.map { ($0.localIdentifier, LibraryService.fileSize(of: $0)) }, uniquingKeysWith: { a, _ in a })
+        }.value
+        guard !Task.isCancelled else { return }
+
+        var groups: [FolderCompare.Group] = []
+        for group in found {
+            guard let asset = assetById[group.library] else { continue }
+            let id = asset.localIdentifier
+            let photo = SeriesItem(id: id, asset: asset, decision: store.decision(for: id), bytes: sizes[id] ?? 0)
+            let files = group.folder.compactMap { fileByKey[$0] }.map {
+                FolderCompare.Item(source: .folder($0), quality: quality.metrics(for: $0.key))
+            }
+            groups.append(FolderCompare.Group(library: .init(source: .library(photo), quality: quality.metrics(for: id)),
+                                              folder: files))
+        }
+        groups.sort { ($0.library.date ?? .distantPast) < ($1.library.date ?? .distantPast) }
+
+        compare.summary = summary
+        compare.groups = groups
+        compare.autoMarkAll()
+        compare.selection = groups.first?.id
+        compare.phase = .done
+        let ms = Int((ContinuousClock.now - started) / .milliseconds(1))
+        log.info("folder compare: \(groups.count, privacy: .public) groups, \(scan.items.count, privacy: .public) files, \(photos.count, privacy: .public) photos, \(pairs.count, privacy: .public) pairs in \(ms, privacy: .public) ms")
+    }
+
+    /// Застосовує рішення всіх груп однією дією (⌘Z скасовує все, зокрема повертає файли з Кошика):
+    /// фото бібліотеки — «залишити» або в чергу, файли папки — у Кошик Finder.
+    func applyFolderCompare() async {
+        let compare = folderCompare
+        let groups = compare.groups
+        guard let first = groups.first else { return }
+        let now = Date.now
+
+        var decisions: [(Decision, wasFavorite: Bool?)] = []
+        var urls: [URL] = []
+        for group in groups {
+            for item in group.items {
+                let kept = group.keep.contains(item.id)
+                switch item.source {
+                case let .library(photo):
+                    if kept {
+                        if photo.decision?.kind == .favorite || photo.decision?.kind == .keep { continue }
+                        decisions.append((Decision(assetId: photo.id, kind: .keep, decidedAt: now), nil))
+                    } else {
+                        if photo.decision?.kind == .delete { continue }
+                        decisions.append((Decision(assetId: photo.id, kind: .delete, decidedAt: now, bytes: photo.bytes), nil))
+                    }
+                case let .folder(file):
+                    if !kept { urls.append(file.url) }
+                }
+            }
+        }
+
+        let result = await Task.detached(priority: .userInitiated) { FolderService.trash(urls) }.value
+        commit(decisions, trashed: result.moved, focusId: first.id)
+        let queued = decisions.filter { $0.0.kind == .delete }.count
+        log.info("folder compare: \(decisions.count, privacy: .public) decisions, \(result.moved.count, privacy: .public) files trashed")
+
+        var parts: [String] = []
+        if queued > 0 { parts.append("у черзі \(queued.formatted()) фото") }
+        if !result.moved.isEmpty { parts.append("у Кошику \(result.moved.count.formatted()) файлів") }
+        if !result.failed.isEmpty {
+            parts.append("не вдалося перемістити \(result.failed.count.formatted()) файлів: \(result.failed[0].reason)")
+        }
+        if !parts.isEmpty {
+            let text = parts.joined(separator: " · ")
+            message = text.prefix(1).uppercased() + text.dropFirst() + " (⌘Z — скасувати)"
+        }
+
+        compare.groups = []
+        compare.selection = nil
+        compare.phase = .idle
+        compare.isPresented = false
         if let index, !isVisible(index) { self.index = nextVisible(from: index) }
         show()
     }
