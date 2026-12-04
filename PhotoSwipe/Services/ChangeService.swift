@@ -14,12 +14,7 @@ final class ChangeService {
     /// Ставить або знімає «обране». Елемент шукається за localIdentifier всередині транзакції,
     /// тож у неї передається лише рядок.
     func setFavorite(assetId: String, _ isFavorite: Bool) async throws {
-        try await PHPhotoLibrary.shared().performChanges { @Sendable in
-            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject else {
-                return
-            }
-            PHAssetChangeRequest(for: asset).isFavorite = isFavorite
-        }
+        try await PHPhotoLibrary.shared().performChanges(Self.favoriteBlock(assetId: assetId, isFavorite))
     }
 
     struct AlbumReport: Sendable {
@@ -41,12 +36,9 @@ final class ChangeService {
             PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [$0], options: nil).firstObject
         }
         if album == nil {
-            var createdId: String?
-            try await PHPhotoLibrary.shared().performChanges { @Sendable in
-                let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: AlbumSync.albumTitle)
-                createdId = request.placeholderForCreatedAssetCollection.localIdentifier
-            }
-            album = createdId.flatMap {
+            let created = CreatedId()
+            try await PHPhotoLibrary.shared().performChanges(Self.createAlbumBlock(into: created))
+            album = created.value.flatMap {
                 PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [$0], options: nil).firstObject
             }
         }
@@ -63,16 +55,7 @@ final class ChangeService {
         let (add, remove) = AlbumSync.diff(current: current, wanted: present)
         if !add.isEmpty || !remove.isEmpty {
             let albumId = album.localIdentifier
-            try await PHPhotoLibrary.shared().performChanges { @Sendable in
-                guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil).firstObject,
-                      let request = PHAssetCollectionChangeRequest(for: album) else { return }
-                if !add.isEmpty {
-                    request.addAssets(PHAsset.fetchAssets(withLocalIdentifiers: add, options: nil))
-                }
-                if !remove.isEmpty {
-                    request.removeAssets(PHAsset.fetchAssets(withLocalIdentifiers: remove, options: nil))
-                }
-            }
+            try await PHPhotoLibrary.shared().performChanges(Self.albumBlock(albumId: albumId, add: add, remove: remove))
         }
         return AlbumReport(albumId: album.localIdentifier, count: present.count)
     }
@@ -94,10 +77,57 @@ final class ChangeService {
 
         guard !dryRun, !found.isEmpty else { return report }
 
-        try await PHPhotoLibrary.shared().performChanges { @Sendable in
-            let assets = PHAsset.fetchAssets(withLocalIdentifiers: found, options: nil)
-            PHAssetChangeRequest.deleteAssets(assets)
-        }
+        try await PHPhotoLibrary.shared().performChanges(Self.deleteBlock(ids: found))
         return report
+    }
+
+    // MARK: - Блоки змін
+    //
+    // PhotoKit виконує блок performChanges на своїй фоновій черзі. Замикання, написане прямо в методі
+    // @MainActor-класу, Swift 6 може вважати ізольованим на MainActor і зупинити застосунок перевіркою
+    // ізоляції. Тому блоки створюються в nonisolated static функціях і не успадковують ізоляцію класу.
+
+    /// Ідентифікатор альбому, створеного всередині блоку змін. Пишеться на черзі PhotoKit до повернення
+    /// performChanges, читається після нього.
+    private final class CreatedId: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: String?
+        var value: String? {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
+    nonisolated private static func favoriteBlock(assetId: String, _ isFavorite: Bool) -> @Sendable () -> Void {
+        {
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject else { return }
+            PHAssetChangeRequest(for: asset).isFavorite = isFavorite
+        }
+    }
+
+    nonisolated private static func createAlbumBlock(into created: CreatedId) -> @Sendable () -> Void {
+        {
+            let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: AlbumSync.albumTitle)
+            created.value = request.placeholderForCreatedAssetCollection.localIdentifier
+        }
+    }
+
+    nonisolated private static func albumBlock(albumId: String, add: [String], remove: [String]) -> @Sendable () -> Void {
+        {
+            guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil).firstObject,
+                  let request = PHAssetCollectionChangeRequest(for: album) else { return }
+            if !add.isEmpty {
+                request.addAssets(PHAsset.fetchAssets(withLocalIdentifiers: add, options: nil))
+            }
+            if !remove.isEmpty {
+                request.removeAssets(PHAsset.fetchAssets(withLocalIdentifiers: remove, options: nil))
+            }
+        }
+    }
+
+    nonisolated private static func deleteBlock(ids: [String]) -> @Sendable () -> Void {
+        {
+            PHAssetChangeRequest.deleteAssets(PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil))
+        }
     }
 }
