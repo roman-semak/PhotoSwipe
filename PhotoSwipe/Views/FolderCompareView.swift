@@ -6,17 +6,25 @@ import SwiftUI
 /// рішення записуються лише кнопкою «Застосувати», однією дією для ⌘Z.
 struct FolderCompareView: View {
     @Environment(ReviewModel.self) private var model
+    @State private var comparingGroupId: FolderCompare.Group.ID?
 
     private var compare: FolderCompare { model.folderCompare }
 
     var body: some View {
         @Bindable var compare = compare
         VStack(spacing: 0) {
-            header
-            Divider()
-            content
-            Divider()
-            footer
+            if let id = comparingGroupId, let group = compare.groups.first(where: { $0.id == id }) {
+                CompareView(items: group.items.map { CompareItem($0, root: compare.folder) }) { winners in
+                    if let winners { compare.setKeep(winners, groupId: id) }
+                    comparingGroupId = nil
+                }
+            } else {
+                header
+                Divider()
+                content
+                Divider()
+                footer
+            }
         }
         .frame(minWidth: 1100, minHeight: 700)
         .onChange(of: compare.settings.level) { model.startFolderCompare() }
@@ -144,7 +152,7 @@ struct FolderCompareView: View {
                     .frame(width: 280)
                 Divider()
                 if let index = compare.selectedIndex {
-                    CopiesDetail(group: compare.groups[index], root: compare.folder)
+                    CopiesDetail(group: compare.groups[index], root: compare.folder) { comparingGroupId = $0 }
                 } else {
                     Text("Виберіть групу ліворуч")
                         .foregroundStyle(.secondary)
@@ -179,7 +187,7 @@ struct FolderCompareView: View {
         return HStack(spacing: 12) {
             if compare.phase == .done, !compare.groups.isEmpty {
                 Text(summaryText).monospacedDigit()
-                Text("↑↓ — групи · A — автовибір")
+                Text("↑↓ — групи · A — автовибір · C — порівняти")
                     .foregroundStyle(.secondary)
             }
             if compare.phase == .done, compare.summary.undated + compare.summary.unreadable > 0 {
@@ -274,6 +282,7 @@ private struct CopiesDetail: View {
     @Environment(ReviewModel.self) private var model
     let group: FolderCompare.Group
     let root: URL?
+    let onCompare: (FolderCompare.Group.ID) -> Void
 
     private var compare: FolderCompare { model.folderCompare }
 
@@ -287,6 +296,8 @@ private struct CopiesDetail: View {
                 Spacer()
                 Button("Автовибір") { compare.autoMark(groupId: group.id) }
                     .keyboardShortcut("a", modifiers: [])
+                Button("Порівняти попарно") { onCompare(group.id) }
+                    .keyboardShortcut("c", modifiers: [])
                 Button("Залишити всі") { compare.keepAll(groupId: group.id) }
                 Button("Пропустити групу") { compare.dismiss(groupId: group.id) }
                     .help("Прибрати групу зі списку без рішень")
@@ -305,7 +316,8 @@ private struct CopiesDetail: View {
             .padding(12)
             Divider()
             ScrollView {
-                let best = CopyBest(group.items)
+                let best = GroupBest(pixels: group.items.map(\.pixels), bytes: group.items.map(\.bytes),
+                                     qualities: group.items.compactMap(\.quality))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
                     ForEach(group.items) { item in
                         CopyCell(item: item, root: root, isKept: group.keep.contains(item.id),
@@ -320,25 +332,6 @@ private struct CopiesDetail: View {
     }
 }
 
-/// Найкращі значення в групі копій (підсвічуються зеленим).
-private struct CopyBest {
-    let pixels: Int
-    let bytes: Int64
-    let quality: Double?
-
-    init(_ items: [FolderCompare.Item]) {
-        pixels = items.map(\.pixels).max() ?? 0
-        bytes = items.map(\.bytes).max() ?? 0
-        let scores = items.compactMap(\.quality).map { AutoMark.qualityScore($0) }
-        quality = scores.count >= 2 ? scores.max() : nil
-    }
-
-    func isBest(quality metrics: QualityMetrics?) -> Bool {
-        guard let quality, let metrics else { return false }
-        return abs(AutoMark.qualityScore(metrics) - quality) < 0.0001
-    }
-}
-
 /// Одна копія: фото з Photos або файл із папки. Клік — залишити / прибрати.
 private struct CopyCell: View {
     @Environment(ReviewModel.self) private var model
@@ -346,13 +339,14 @@ private struct CopyCell: View {
     let root: URL?
     let isKept: Bool
     let isBest: Bool
-    let best: CopyBest
+    let best: GroupBest
     @State private var image: NSImage?
     @State private var requestID: PHImageRequestID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             thumbnail
+            let location = item.location(root: root)
             Text(location)
                 .font(.caption)
                 .lineLimit(1)
@@ -363,19 +357,10 @@ private struct CopyCell: View {
         .contentShape(Rectangle())
     }
 
-    private var location: String {
-        switch item.source {
-        case let .library(photo):
-            photo.asset.value(forKey: "filename") as? String ?? "Бібліотека Photos"
-        case let .folder(file):
-            root.map { file.relativePath(to: $0) } ?? file.url.path
-        }
-    }
-
     private var meta: some View {
         HStack(spacing: 8) {
-            chip(item.dimensions, best: item.pixels == best.pixels && item.pixels > 0)
-            chip(item.bytes.formatted(.byteCount(style: .file)), best: item.bytes == best.bytes && item.bytes > 0)
+            chip(item.dimensions, best: best.isBest(pixels: item.pixels))
+            chip(item.bytes.formatted(.byteCount(style: .file)), best: best.isBest(bytes: item.bytes))
             if let quality = item.quality {
                 if quality.isSuspicious {
                     Label(quality.flagsText, systemImage: "exclamationmark.triangle.fill")
@@ -422,7 +407,7 @@ private struct CopyCell: View {
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    sourceBadge
+                    SourceBadge(isLibrary: item.isLibrary)
                     if isBest {
                         Label("Найкраща", systemImage: "star.fill")
                             .font(.caption2.weight(.semibold))
@@ -454,15 +439,6 @@ private struct CopyCell: View {
                 if let requestID { model.cancelThumbnail(requestID) }
                 requestID = nil
             }
-    }
-
-    private var sourceBadge: some View {
-        Label(item.isLibrary ? "Photos" : "Папка", systemImage: item.isLibrary ? "photo.on.rectangle" : "folder.fill")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(item.isLibrary ? Color.indigo.opacity(0.85) : Color.teal.opacity(0.85), in: Capsule())
     }
 
     private func load() async {

@@ -8,9 +8,13 @@ struct GroupBest {
     let quality: Double?
 
     init(_ items: [ReviewModel.SeriesItem]) {
-        pixels = items.map(\.pixels).max() ?? 0
-        bytes = items.map(\.bytes).max() ?? 0
-        let scores = items.compactMap { $0.quality }.map { AutoMark.qualityScore($0) }
+        self.init(pixels: items.map(\.pixels), bytes: items.map(\.bytes), qualities: items.compactMap(\.quality))
+    }
+
+    init(pixels: [Int], bytes: [Int64], qualities: [QualityMetrics]) {
+        self.pixels = pixels.max() ?? 0
+        self.bytes = bytes.max() ?? 0
+        let scores = qualities.map { AutoMark.qualityScore($0) }
         // Підсвічувати якість має сенс, лише коли її пораховано хоча б для двох кадрів.
         quality = scores.count >= 2 ? scores.max() : nil
     }
@@ -25,18 +29,39 @@ struct GroupBest {
 
 /// Рядок метаданих кадру: роздільність, розмір, якість. Найкраще в групі — зеленим.
 struct MetaLine: View {
-    let item: ReviewModel.SeriesItem
+    let dimensions: String
+    let pixels: Int
+    let bytes: Int64
+    let quality: QualityMetrics?
+    let date: Date?
     let best: GroupBest
     var showsTime = false
 
+    init(dimensions: String, pixels: Int, bytes: Int64, quality: QualityMetrics?, date: Date?,
+         best: GroupBest, showsTime: Bool = false) {
+        self.dimensions = dimensions
+        self.pixels = pixels
+        self.bytes = bytes
+        self.quality = quality
+        self.date = date
+        self.best = best
+        self.showsTime = showsTime
+    }
+
+    init(item: ReviewModel.SeriesItem, best: GroupBest, showsTime: Bool = false) {
+        self.init(dimensions: "\(item.asset.pixelWidth)×\(item.asset.pixelHeight)", pixels: item.pixels,
+                  bytes: item.bytes, quality: item.quality, date: item.asset.creationDate,
+                  best: best, showsTime: showsTime)
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            if showsTime, let date = item.asset.creationDate {
+            if showsTime, let date {
                 Text(date.formatted(date: .omitted, time: .standard))
             }
-            chip("\(item.asset.pixelWidth)×\(item.asset.pixelHeight)", best: best.isBest(pixels: item.pixels))
-            chip(item.bytes.formatted(.byteCount(style: .file)), best: best.isBest(bytes: item.bytes))
-            if let quality = item.quality {
+            chip(dimensions, best: best.isBest(pixels: pixels))
+            chip(bytes.formatted(.byteCount(style: .file)), best: best.isBest(bytes: bytes))
+            if let quality {
                 if quality.isSuspicious {
                     Label(quality.flagsText, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)

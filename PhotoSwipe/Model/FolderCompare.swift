@@ -54,6 +54,16 @@ final class FolderCompare {
             }
         }
 
+        /// Підпис копії: ім'я файлу в Photos або шлях відносно вибраної папки.
+        func location(root: URL?) -> String {
+            switch source {
+            case let .library(photo):
+                photo.asset.value(forKey: "filename") as? String ?? "Бібліотека Photos"
+            case let .folder(file):
+                root.map { file.relativePath(to: $0) } ?? file.url.path
+            }
+        }
+
         var candidate: AutoMark.Candidate {
             switch source {
             case let .library(item):
@@ -184,6 +194,11 @@ final class FolderCompare {
     func keepAll(groupId: Group.ID) {
         guard let g = groups.firstIndex(where: { $0.id == groupId }) else { return }
         groups[g].keep = Set(groups[g].items.map(\.id))
+    }
+
+    func setKeep(_ keep: Set<String>, groupId: Group.ID) {
+        guard let g = groups.firstIndex(where: { $0.id == groupId }) else { return }
+        groups[g].keep = keep
     }
 
     /// Прибирає групу зі списку без рішення і виділяє наступну.
