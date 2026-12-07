@@ -132,6 +132,8 @@ final class FolderCompare {
     var selection: Group.ID?
     var summary = Summary()
     var isApplyConfirmPresented = false
+    /// Сухий прогін не зберігається: після запуску завжди увімкнено, як у черзі.
+    var dryRun = true
     @ObservationIgnored var task: Task<Void, Never>?
     @ObservationIgnored private var accessing: URL?
 

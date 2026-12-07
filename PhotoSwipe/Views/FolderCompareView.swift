@@ -23,11 +23,18 @@ struct FolderCompareView: View {
         .onChange(of: compare.settings.rule) { compare.autoMarkAll() }
         .onChange(of: compare.settings.priority) { compare.autoMarkAll() }
         .onChange(of: compare.settings.keepFavorites) { compare.autoMarkAll() }
-        .confirmationDialog("Застосувати рішення?", isPresented: $compare.isApplyConfirmPresented) {
-            Button(applyTitle, role: compare.folderDeletes.isEmpty ? nil : .destructive) {
-                Task { await model.applyFolderCompare() }
+        .confirmationDialog(
+            compare.dryRun ? "Сухий прогін: нічого не буде змінено" : "Застосувати рішення?",
+            isPresented: $compare.isApplyConfirmPresented
+        ) {
+            if compare.dryRun {
+                Button("Зрозуміло") {}
+            } else {
+                Button(applyTitle, role: compare.folderDeletes.isEmpty ? nil : .destructive) {
+                    Task { await model.applyFolderCompare() }
+                }
+                Button("Скасувати", role: .cancel) {}
             }
-            Button("Скасувати", role: .cancel) {}
         } message: {
             Text(applyMessage)
         }
@@ -168,7 +175,8 @@ struct FolderCompareView: View {
     // MARK: - Підсумок
 
     private var footer: some View {
-        HStack(spacing: 12) {
+        @Bindable var compare = compare
+        return HStack(spacing: 12) {
             if compare.phase == .done, !compare.groups.isEmpty {
                 Text(summaryText).monospacedDigit()
                 Text("↑↓ — групи · A — автовибір")
@@ -188,7 +196,10 @@ struct FolderCompareView: View {
                 compare.isPresented = false
             }
             .keyboardShortcut(.cancelAction)
-            Button("Застосувати…") { compare.isApplyConfirmPresented = true }
+            Toggle("Сухий прогін", isOn: $compare.dryRun)
+                .toggleStyle(.switch)
+                .help("Лише показати, що буде змінено, нічого не змінюючи")
+            Button(compare.dryRun ? "Перевірити…" : "Застосувати…") { compare.isApplyConfirmPresented = true }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(compare.phase != .done || compare.groups.isEmpty)
