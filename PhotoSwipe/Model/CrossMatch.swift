@@ -53,7 +53,7 @@ enum CrossMatch {
         }
 
         init(from decoder: Decoder) throws {
-            self = SidePriority(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .library
+            self = SidePriority(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .none
         }
     }
 

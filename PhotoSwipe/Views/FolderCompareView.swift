@@ -28,9 +28,9 @@ struct FolderCompareView: View {
         }
         .frame(minWidth: 1100, minHeight: 700)
         .onChange(of: compare.settings.level) { model.startFolderCompare() }
-        .onChange(of: compare.settings.rule) { compare.autoMarkAll() }
-        .onChange(of: compare.settings.priority) { compare.autoMarkAll() }
-        .onChange(of: compare.settings.keepFavorites) { compare.autoMarkAll() }
+        .onChange(of: compare.settings.rule) { compare.autoMarkUnedited() }
+        .onChange(of: compare.settings.priority) { compare.autoMarkUnedited() }
+        .onChange(of: compare.settings.keepFavorites) { compare.autoMarkUnedited() }
         .confirmationDialog(
             compare.dryRun ? "Сухий прогін: нічого не буде змінено" : "Застосувати рішення?",
             isPresented: $compare.isApplyConfirmPresented
@@ -190,6 +190,10 @@ struct FolderCompareView: View {
                 Text("↑↓ — групи · A — автовибір · C — порівняти")
                     .foregroundStyle(.secondary)
             }
+            if compare.phase == .done, !compare.emptyGroups.isEmpty {
+                Text("\(compare.emptyGroups.count.formatted()) груп без жодної копії")
+                    .foregroundStyle(.orange)
+            }
             if compare.phase == .done, compare.summary.undated + compare.summary.unreadable > 0 {
                 Text(skippedText)
                     .foregroundStyle(.secondary)
@@ -243,6 +247,10 @@ struct FolderCompareView: View {
             lines.append("\(files.formatted()) файлів (\(compare.folderDeleteBytes.formatted(.byteCount(style: .file)))) буде переміщено в Кошик Finder одразу. Їх можна повернути через ⌘Z або з Кошика.")
         }
         if lines.isEmpty { lines.append("Усі копії лишаються, буде записано лише рішення «залишити».") }
+        let empty = compare.emptyGroups.count
+        if empty > 0 {
+            lines.insert("Увага: \(empty.formatted()) груп без жодної копії. У них буде видалено всі фото.", at: 0)
+        }
         return lines.joined(separator: "\n\n")
     }
 }
@@ -268,6 +276,11 @@ private struct CopiesRow: View {
                     if deleting > 0 {
                         Label("\(deleting)", systemImage: "trash.fill")
                             .foregroundStyle(.red)
+                    }
+                    if group.keep.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help("Усі копії позначено на видалення")
                     }
                 }
                 .font(.caption)

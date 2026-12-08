@@ -108,13 +108,22 @@ enum FolderService {
 
         let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
         let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        // Дата зйомки: DateTimeOriginal, далі DateTimeDigitized, і лише потім TIFF DateTime (це час
+        // останньої зміни файлу, тому найменш надійний). Рядок, який не розбирається, пропускається.
+        let dateCandidates: [(value: String?, offset: String?)] = [
+            (exif?[kCGImagePropertyExifDateTimeOriginal] as? String, exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String),
+            (exif?[kCGImagePropertyExifDateTimeDigitized] as? String, exif?[kCGImagePropertyExifOffsetTimeDigitized] as? String),
+            (tiff?[kCGImagePropertyTIFFDateTime] as? String, nil),
+        ]
         var date: Date?
         var precision = CrossMatch.DatePrecision.approximate
-        if let original = exif?[kCGImagePropertyExifDateTimeOriginal] as? String ?? tiff?[kCGImagePropertyTIFFDateTime] as? String,
-           let parsed = ExifDate.parse(original, offset: exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String) {
+        for candidate in dateCandidates {
+            guard let value = candidate.value, let parsed = ExifDate.parse(value, offset: candidate.offset) else { continue }
             date = parsed.date
             precision = parsed.precision
-        } else {
+            break
+        }
+        if date == nil {
             // Без EXIF — дата файлу, найраніша з доступних (копіювання оновлює дату створення).
             date = [values.creationDate, values.contentModificationDate].compactMap { $0 }.min()
         }

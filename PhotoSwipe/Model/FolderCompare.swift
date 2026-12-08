@@ -94,7 +94,7 @@ final class FolderCompare {
         /// Для копій між джерелами за замовчуванням суворий поріг: серія схожих кадрів — не копія.
         var level: SimilarGrouping.Level = .strict
         var rule: AutoMark.Rule = .quality
-        var priority: CrossMatch.SidePriority = .library
+        var priority: CrossMatch.SidePriority = .none
         var keepFavorites = true
 
         init() {}
@@ -138,7 +138,16 @@ final class FolderCompare {
     /// Чому папка недоступна (диск відключено тощо).
     var folderProblem: String?
     var phase: Phase = .idle
-    var groups: [Group] = []
+    var groups: [Group] = [] {
+        didSet {
+            // Ручні правки лишаються лише для груп, які досі є. Нові групи (з ReviewModel або порожній список
+            // перед пошуком) стирають їх, бо id — це localIdentifier фото, і він може повторитися.
+            let ids = Set(groups.map(\.id))
+            if ids.isSubset(of: Set(oldValue.map(\.id))) { edited.formIntersection(ids) } else { edited = [] }
+        }
+    }
+    /// Групи, де користувач вручну змінив рішення: автовибір при зміні налаштувань їх не чіпає.
+    @ObservationIgnored private(set) var edited: Set<Group.ID> = []
     var selection: Group.ID?
     var summary = Summary()
     var isApplyConfirmPresented = false
@@ -161,12 +170,21 @@ final class FolderCompare {
         groups = []
         selection = nil
         phase = .idle
-        if let url, url.startAccessingSecurityScopedResource() { accessing = url }
+        if let url {
+            if url.startAccessingSecurityScopedResource() {
+                accessing = url
+            } else if !FileManager.default.isReadableFile(atPath: url.path) {
+                folderProblem = "Немає доступу до папки «\(url.lastPathComponent)». Виберіть її знову."
+            }
+        }
     }
 
     var isScanning: Bool {
         if case .scanning = phase { true } else { false }
     }
+
+    /// Групи, де всі копії позначено на видалення. Застосування їх не блокує, але попереджає.
+    var emptyGroups: [Group] { groups.filter { $0.keep.isEmpty } }
 
     var selectedIndex: Int? {
         selection.flatMap { id in groups.firstIndex { $0.id == id } }
@@ -180,25 +198,36 @@ final class FolderCompare {
     func toggle(_ id: String, in groupId: Group.ID) {
         guard let g = groups.firstIndex(where: { $0.id == groupId }) else { return }
         if groups[g].keep.contains(id) { groups[g].keep.remove(id) } else { groups[g].keep.insert(id) }
+        edited.insert(groupId)
     }
 
     func autoMark(groupId: Group.ID) {
         guard let g = groups.firstIndex(where: { $0.id == groupId }) else { return }
         autoMark(at: g)
+        edited.remove(groupId)
     }
 
+    /// Автовибір у всіх групах, включно з вручну зміненими.
     func autoMarkAll() {
         for g in groups.indices { autoMark(at: g) }
+        edited.removeAll()
+    }
+
+    /// Автовибір для груп без ручних правок: після зміни налаштувань не губимо вибір користувача.
+    func autoMarkUnedited() {
+        for g in groups.indices where !edited.contains(groups[g].id) { autoMark(at: g) }
     }
 
     func keepAll(groupId: Group.ID) {
         guard let g = groups.firstIndex(where: { $0.id == groupId }) else { return }
         groups[g].keep = Set(groups[g].items.map(\.id))
+        edited.insert(groupId)
     }
 
     func setKeep(_ keep: Set<String>, groupId: Group.ID) {
         guard let g = groups.firstIndex(where: { $0.id == groupId }) else { return }
         groups[g].keep = keep
+        edited.insert(groupId)
     }
 
     /// Прибирає групу зі списку без рішення і виділяє наступну.
