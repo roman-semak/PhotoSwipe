@@ -4,3 +4,4 @@ build.noindex/
 DerivedData/
 .DS_Store
 xcuserdata/
+.claude/worktrees/

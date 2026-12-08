@@ -59,6 +59,7 @@ enum KeyHelp {
             Item(keys: "↑ ↓", action: "попередня / наступна група"),
             Item(keys: "клік", action: "залишити / прибрати копію"),
             Item(keys: "A / ⇧A", action: "автовибір у групі / у всіх"),
+            Item(keys: "C", action: "порівняти копії попарно"),
             Item(keys: "⌘Z", action: "скасувати, зокрема повернути файли з Кошика"),
         ]),
         Section(title: "Вікна", items: [
