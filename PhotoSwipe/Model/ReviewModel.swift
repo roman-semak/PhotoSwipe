@@ -809,7 +809,7 @@ final class ReviewModel {
                 if Task.isCancelled { group.cancelAll() } else { addNext() }
             }
         }
-        await similarity.flush()
+        await similarity.flush(force: true)
         quality.flush()
         qualityVersion += 1
     }
@@ -982,8 +982,10 @@ final class ReviewModel {
 
         // 3. Пари-кандидати за датою.
         let pairs = CrossMatch.candidatePairs(
-            library: photos.map { .init(id: $0.localIdentifier, date: $0.creationDate!) },
-            folder: dated.map { .init(id: $0.key, date: $0.date!, precision: $0.precision) }
+            library: photos.map { .init(id: $0.localIdentifier, date: $0.creationDate!,
+                                        aspect: CrossMatch.aspectRatio(width: $0.pixelWidth, height: $0.pixelHeight)) },
+            folder: dated.map { .init(id: $0.key, date: $0.date!, precision: $0.precision,
+                                      aspect: CrossMatch.aspectRatio(width: $0.pixelWidth, height: $0.pixelHeight)) }
         )
 
         // 4. Відбитки для всіх, хто має пару (з кешу, якщо вже пораховані).
@@ -997,13 +999,8 @@ final class ReviewModel {
 
         // 5. Відстані пар (кешуються для зміни «Схожості»).
         report("Порівнюю…", nil)
-        var distances: [CrossMatch.Pair: Float] = [:]
-        for (k, pair) in pairs.enumerated() {
-            if Task.isCancelled { return }
-            distances[pair] = await similarity.storedDistance(pair.library, pair.folder)
-            if k % 500 == 0 { report("Порівнюю…", Double(k) / Double(max(pairs.count, 1))) }
-        }
-        guard isCurrentFolderScan(generation) else { return }
+        let distances = await similarity.distances(pairs)
+        guard !Task.isCancelled, isCurrentFolderScan(generation) else { return }
 
         let cache = FolderScanCache(key: key, pairs: pairs, distances: distances, assetById: assetById,
                                     fileByKey: fileByKey, summary: summary)

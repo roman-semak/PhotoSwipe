@@ -47,11 +47,11 @@ actor SimilarityService {
         return Self.distance(pa, pb)
     }
 
-    /// Найсхожіший збережений відбиток для кожного файлу: одна пересилка в актор замість `storedDistance`
-    /// на кожну пару. Результат той самий, що в `CrossMatch.groups`. Розпаковані відбитки живуть лише
-    /// на час виклику (LRU на 600 штук не витримав би випадковий доступ по всій бібліотеці), тож
-    /// кожен розпаковується один раз. Скасування завдання обриває підрахунок (решта пар — «невідомо»).
-    func bestMatches(_ pairs: [CrossMatch.Pair], threshold: Float) -> [CrossMatch.Group] {
+    /// Відстані для всіх пар за один виклик актора: кожен відбиток розпаковується один раз
+    /// (LRU на 600 записів при довільному доступі по всій бібліотеці постійно витіснявся б).
+    /// Пари без відбитка в результат не потрапляють. Скасування перевіряється кожні 1024 пари;
+    /// після нього результат неповний, і викликач має перевірити `Task.isCancelled`.
+    func distances(_ pairs: [CrossMatch.Pair]) -> [CrossMatch.Pair: Float] {
         let stored = loadStored()
         var decoded: [String: VNFeaturePrintObservation] = [:]
         var missing = Set<String>()
@@ -65,14 +65,21 @@ actor SimilarityService {
             decoded[id] = observation
             return observation
         }
-        var checked = 0
-        var cancelled = false
-        return CrossMatch.groups(pairs: pairs, threshold: threshold) { pair in
-            checked += 1
-            if checked % 1024 == 0, Task.isCancelled { cancelled = true }
-            guard !cancelled, let a = observation(pair.library), let b = observation(pair.folder) else { return nil }
-            return Self.distance(a, b)
+        var result: [CrossMatch.Pair: Float] = [:]
+        result.reserveCapacity(pairs.count)
+        for (k, pair) in pairs.enumerated() {
+            if k % 1024 == 0, Task.isCancelled { break }
+            guard let a = observation(pair.library), let b = observation(pair.folder),
+                  let d = Self.distance(a, b) else { continue }
+            result[pair] = d
         }
+        return result
+    }
+
+    /// Групи копій за порогом (найсхожіше фото бібліотеки для кожного файлу) — `distances` + `CrossMatch.groups`.
+    func bestMatches(_ pairs: [CrossMatch.Pair], threshold: Float) -> [CrossMatch.Group] {
+        let d = distances(pairs)
+        return CrossMatch.groups(pairs: pairs, threshold: threshold) { d[$0] }
     }
 
     func knownIds() -> Set<String> {
