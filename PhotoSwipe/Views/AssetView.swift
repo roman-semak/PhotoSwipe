@@ -90,7 +90,7 @@ struct AssetView: View {
         Group {
             if let player = model.player {
                 // Без hit testing: клавіатура лишається за головним видом (пробіл = пауза).
-                VideoPlayer(player: player)
+                PlayerView(player: player)
                     .allowsHitTesting(false)
             } else if let livePhoto = model.livePhoto {
                 LivePhotoView(livePhoto: livePhoto)
@@ -108,6 +108,32 @@ struct AssetView: View {
             }
         }
     }
+}
+
+/// Власна обгортка замість SwiftUI `VideoPlayer`: той не підтягує AVKit.framework,
+/// і застосунок падає під час створення плеєра.
+private struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = KeyPassingPlayerView()
+        view.controlsStyle = .inline
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player = nil
+    }
+}
+
+/// Не забирає фокус клавіатури: пробіл і стрілки обробляє головний вид.
+private final class KeyPassingPlayerView: AVPlayerView {
+    override var acceptsFirstResponder: Bool { false }
 }
 
 /// Підказка під час свайпу: вгору — «Залишити», вниз — «У чергу».
