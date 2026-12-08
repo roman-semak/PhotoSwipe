@@ -88,4 +88,52 @@ struct FolderScanTests {
         let thumb = FolderService.thumbnail(root.appending(path: "a.jpg"), side: 20)
         #expect(thumb.map { max($0.width, $0.height) } == 20)
     }
+
+    @Test("перед Кошиком: змінені після пошуку й зниклі файли пропускаються")
+    func changedFilesSkipped() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "PhotoSwipeTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try writeJPEG(root.appending(path: "same.jpg"), width: 10, height: 10, exifDate: "2024:07:15 18:30:05")
+        try writeJPEG(root.appending(path: "edited.jpg"), width: 10, height: 10, exifDate: "2024:07:15 18:30:05")
+        try writeJPEG(root.appending(path: "gone.jpg"), width: 10, height: 10, exifDate: "2024:07:15 18:30:05")
+        let items = Dictionary(uniqueKeysWithValues: FolderService.scan(root) { _ in }.items.map { ($0.name, $0) })
+        let same = try #require(items["same.jpg"])
+        let edited = try #require(items["edited.jpg"])
+        let gone = try #require(items["gone.jpg"])
+
+        #expect(FolderService.currentKey(of: same.url) == same.key)
+        #expect(FolderService.isUnchanged(same))
+
+        // Інший розмір файлу → інший ключ.
+        let handle = try FileHandle(forWritingTo: edited.url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([0, 0, 0]))
+        try handle.close()
+        #expect(!FolderService.isUnchanged(edited))
+
+        // Інший час зміни при тому ж розмірі → теж інший ключ.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)],
+                                              ofItemAtPath: same.url.path)
+        #expect(!FolderService.isUnchanged(same))
+
+        try FileManager.default.removeItem(at: gone.url)
+        #expect(FolderService.currentKey(of: gone.url) == nil)
+
+        // Жоден файл не тих самих — у Кошик нічого не йде.
+        let result = FolderService.trash([same, edited, gone])
+        #expect(result.moved.isEmpty)
+        #expect(result.failed.isEmpty)
+        #expect(Set(result.skipped) == [same.url, edited.url, gone.url])
+        #expect(FileManager.default.fileExists(atPath: edited.url.path))
+    }
+
+    @Test("TrashedFile без bookmark читається зі старого формату")
+    func trashedFileDecoding() throws {
+        let json = #"{"original":"file:///a/b.jpg","inTrash":"file:///Users/x/.Trash/b.jpg"}"#
+        let file = try JSONDecoder().decode(FolderService.TrashedFile.self, from: Data(json.utf8))
+        #expect(file.trashBookmark == nil)
+        #expect(file.original.lastPathComponent == "b.jpg")
+    }
 }

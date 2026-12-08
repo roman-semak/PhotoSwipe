@@ -153,6 +153,8 @@ final class FolderCompare {
     var isApplyConfirmPresented = false
     /// Сухий прогін не зберігається: після запуску завжди увімкнено, як у черзі.
     var dryRun = true
+    /// Рішення застосовуються (файли переміщуються в Кошик): новий пошук і повторне «Застосувати» заборонені.
+    var isApplying = false
     @ObservationIgnored var task: Task<Void, Never>?
     @ObservationIgnored private var accessing: URL?
 

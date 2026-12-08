@@ -154,60 +154,139 @@ enum FolderService {
     struct TrashedFile: Codable, Sendable {
         let original: URL
         let inTrash: URL
+        /// Security-scoped bookmark файлу в Кошику, якщо sandbox дозволив його створити:
+        /// дає доступ до файлу в Кошику, навіть коли доступу до самого Кошика немає.
+        var trashBookmark: Data?
+    }
+
+    /// Папка, з якої переміщено файли: доступ sandbox до неї потрібен, щоб повернути їх на місце.
+    /// Bookmark переживає «Інша папка…» (FolderCompare тоді закриває доступ до старої папки).
+    struct Scope: Sendable {
+        let root: URL
+        let bookmark: Data?
+
+        /// Створювати, поки доступ до `root` відкрито.
+        init(root: URL) {
+            self.root = root
+            bookmark = try? root.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil,
+                                              relativeTo: nil)
+        }
+
+        /// Відкриває доступ до папки; повертає URL, для якого потім викликати `stopAccessingSecurityScopedResource`.
+        func startAccessing() -> URL? {
+            var url = root
+            if let bookmark {
+                var stale = false
+                if let resolved = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope,
+                                           relativeTo: nil, bookmarkDataIsStale: &stale) {
+                    url = resolved
+                }
+            }
+            return url.startAccessingSecurityScopedResource() ? url : nil
+        }
     }
 
     struct TrashResult: Sendable {
-        var moved: [TrashedFile]
-        var failed: [(url: URL, reason: String)]
+        var moved: [TrashedFile] = []
+        var failed: [(url: URL, reason: String)] = []
+        /// Файли, які змінились, перемістились або зникли після пошуку: їх не чіпали.
+        var skipped: [URL] = []
+    }
+
+    /// Ключ файлу за поточними метаданими (як `FolderItem.key`); nil — файлу вже немає.
+    static func currentKey(of url: URL) -> String? {
+        var url = url
+        url.removeAllCachedResourceValues()
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+              values.isRegularFile == true else { return nil }
+        return FolderItem.key(path: url.path, modified: values.contentModificationDate ?? .distantPast,
+                              bytes: Int64(values.fileSize ?? 0))
+    }
+
+    /// Чи файл той самий, що знайшов пошук (не змінений і не зниклий).
+    static func isUnchanged(_ file: FolderItem) -> Bool {
+        currentKey(of: file.url) == file.key
     }
 
     /// Переміщує файли в Кошик Finder. Звідти їх можна повернути (`restore`) або вручну.
-    static func trash(_ urls: [URL]) -> TrashResult {
-        var result = TrashResult(moved: [], failed: [])
-        for url in urls {
+    /// Файли, що змінились після пошуку, пропускаються (`skipped`). Викликати не з головного потоку.
+    static func trash(_ files: [FolderItem]) -> TrashResult {
+        var result = TrashResult()
+        for file in files {
+            guard isUnchanged(file) else {
+                result.skipped.append(file.url)
+                continue
+            }
             do {
                 var resulting: NSURL?
-                try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+                try FileManager.default.trashItem(at: file.url, resultingItemURL: &resulting)
                 if let inTrash = resulting as URL? {
-                    result.moved.append(TrashedFile(original: url, inTrash: inTrash))
+                    let bookmark = try? inTrash.bookmarkData(options: .withSecurityScope,
+                                                             includingResourceValuesForKeys: nil, relativeTo: nil)
+                    result.moved.append(TrashedFile(original: file.url, inTrash: inTrash, trashBookmark: bookmark))
                 }
             } catch {
-                result.failed.append((url, error.localizedDescription))
+                result.failed.append((file.url, error.localizedDescription))
             }
         }
-        appendLog(result.moved)
-        log.info("trash: \(result.moved.count, privacy: .public) moved, \(result.failed.count, privacy: .public) failed")
+        appendLog(result.moved, action: "trash")
+        log.info("trash: \(result.moved.count, privacy: .public) moved, \(result.failed.count, privacy: .public) failed, \(result.skipped.count, privacy: .public) skipped")
         return result
     }
 
-    /// Повертає файли з Кошика на старі місця. Повертає ті, які повернути не вдалося.
-    @discardableResult
-    static func restore(_ files: [TrashedFile]) -> [TrashedFile] {
+    struct RestoreOutcome: Sendable {
+        var restored: [TrashedFile] = []
         var failed: [TrashedFile] = []
+        /// Причина першої невдачі (для повідомлення).
+        var reason: String?
+    }
+
+    /// Повертає файли з Кошика на старі місця, відкривши доступ sandbox до папки `scope`.
+    /// Викликати не з головного потоку.
+    static func restore(_ files: [TrashedFile], scope: Scope?) -> RestoreOutcome {
+        let root = scope?.startAccessing()
+        defer { root?.stopAccessingSecurityScopedResource() }
+        var outcome = RestoreOutcome()
         for file in files {
+            var source = file.inTrash
+            var sourceAccess = false
+            if let bookmark = file.trashBookmark {
+                var stale = false
+                if let resolved = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope,
+                                           relativeTo: nil, bookmarkDataIsStale: &stale) {
+                    source = resolved
+                    sourceAccess = resolved.startAccessingSecurityScopedResource()
+                }
+            }
+            defer { if sourceAccess { source.stopAccessingSecurityScopedResource() } }
             do {
                 try FileManager.default.createDirectory(at: file.original.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
-                try FileManager.default.moveItem(at: file.inTrash, to: file.original)
+                try FileManager.default.moveItem(at: source, to: file.original)
+                outcome.restored.append(file)
             } catch {
                 log.error("restore failed: \(error.localizedDescription, privacy: .public)")
-                failed.append(file)
+                outcome.failed.append(file)
+                if outcome.reason == nil { outcome.reason = error.localizedDescription }
             }
         }
-        return failed
+        appendLog(outcome.restored, action: "restore")
+        log.info("restore: \(outcome.restored.count, privacy: .public) restored, \(outcome.failed.count, privacy: .public) failed")
+        return outcome
     }
 
-    /// Журнал переміщень у Кошик (trash-log.jsonl поруч із рішеннями): що й куди переміщено.
-    private static func appendLog(_ moved: [TrashedFile]) {
-        guard !moved.isEmpty else { return }
+    /// Журнал (trash-log.jsonl поруч із рішеннями): що переміщено в Кошик («trash») і повернуто («restore»).
+    private static func appendLog(_ files: [TrashedFile], action: String) {
+        guard !files.isEmpty else { return }
         let url = DecisionStore.defaultURL().deletingLastPathComponent().appending(path: "trash-log.jsonl")
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        struct Line: Encodable { let at: Date; let original: String; let inTrash: String }
+        struct Line: Encodable { let at: Date; let action: String; let original: String; let inTrash: String }
         var data = Data()
-        for file in moved {
-            if let line = try? encoder.encode(Line(at: .now, original: file.original.path, inTrash: file.inTrash.path)) {
-                data.append(line)
+        for file in files {
+            let line = Line(at: .now, action: action, original: file.original.path, inTrash: file.inTrash.path)
+            if let encoded = try? encoder.encode(line) {
+                data.append(encoded)
                 data.append(0x0A)
             }
         }

@@ -27,7 +27,7 @@ struct FolderCompareView: View {
             }
         }
         .frame(minWidth: 1100, minHeight: 700)
-        .onChange(of: compare.settings.level) { model.startFolderCompare() }
+        .onChange(of: compare.settings.level) { model.regroupFolderCompare() }
         .onChange(of: compare.settings.rule) { compare.autoMarkUnedited() }
         .onChange(of: compare.settings.priority) { compare.autoMarkUnedited() }
         .onChange(of: compare.settings.keepFavorites) { compare.autoMarkUnedited() }
