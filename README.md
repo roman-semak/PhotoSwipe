@@ -73,6 +73,7 @@
 - macOS 14 Sonoma або новіша.
 - Xcode 16 або новіший (повний Xcode, а не лише Command Line Tools).
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen): `brew install xcodegen`.
+- Сертифікат для підпису **«PhotoSwipe Local»** у Keychain (один раз, без Apple ID): Keychain Access → Certificate Assistant → Create a Certificate…, Name `PhotoSwipe Local`, Identity Type: Self Signed Root, Certificate Type: Code Signing. Без нього збірка зупиниться з помилкою про відсутній сертифікат. Щоб зібрати без нього, додай до `xcodebuild` параметр `CODE_SIGN_IDENTITY=-`, але тоді доступ питатиметься після кожної збірки.
 
 ## Збірка і запуск
 
@@ -93,9 +94,9 @@ xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Debug
 open build.noindex/Build/Products/Debug/PhotoSwipe.app
 ```
 
-Застосунок підписується локально («Sign to Run Locally»), тож Apple Developer акаунт не потрібен.
+Застосунок підписується самопідписаним сертифікатом «PhotoSwipe Local», тож Apple Developer акаунт не потрібен. macOS упізнає застосунок за цим сертифікатом, а не за хешем коду, тому дозволи (Photos, вибрана папка) зберігаються між збірками.
 
-Під час першого запуску macOS запитає доступ до Photos: вибери **«Повний доступ»**. Він потрібен, щоб ставити «обране» і видаляти фото. Якщо доступ відхилено, застосунок покаже кнопку, що відкриває System Settings → Privacy & Security → Photos. Після перезбірки macOS може запитати доступ ще раз, бо змінюється локальний підпис.
+Під час першого запуску macOS запитає доступ до Photos: вибери **«Повний доступ»**. Він потрібен, щоб ставити «обране» і видаляти фото. Якщо доступ відхилено, застосунок покаже кнопку, що відкриває System Settings → Privacy & Security → Photos. Після перезбірки доступ повторно не питається, поки підпис робиться тим самим сертифікатом.
 
 Якщо `xcodebuild` скаржиться на ліцензію або відсутні компоненти, виконай один раз:
 
@@ -123,7 +124,7 @@ xcodebuild -project PhotoSwipe.xcodeproj -scheme PhotoSwipe -configuration Relea
 cp -R build.noindex/Build/Products/Release/PhotoSwipe.app /Applications/
 ```
 
-Застосунок не оновлюється сам: після змін у коді запусти скрипт ще раз. Під час першого запуску з `/Applications` macOS може ще раз запитати доступ до Photos, бо в цієї копії інший локальний підпис.
+Застосунок не оновлюється сам: після змін у коді запусти скрипт ще раз.
 
 ### Автоматично під час push
 
@@ -137,7 +138,7 @@ git config core.hooksPath .githooks
 
 ### На іншому Маку
 
-Готовий `PhotoSwipe.app` можна передати на інший Мак з macOS 14 або новішою, наприклад заархівувавши його в zip. Застосунок підписаний лише локально, без Developer ID, тож Gatekeeper заблокує його з повідомленням, що розробника не перевірено. Щоб відкрити:
+Готовий `PhotoSwipe.app` можна передати на інший Мак з macOS 14 або новішою, наприклад заархівувавши його в zip. Застосунок підписаний самопідписаним сертифікатом, а не Developer ID, тож Gatekeeper заблокує його з повідомленням, що розробника не перевірено. Щоб відкрити:
 
 - System Settings → Privacy & Security → **«Open Anyway»** після першої спроби запуску;
 - або в терміналі: `xattr -dr com.apple.quarantine /Applications/PhotoSwipe.app`.

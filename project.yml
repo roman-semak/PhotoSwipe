@@ -29,7 +29,9 @@ targets:
         INFOPLIST_FILE: PhotoSwipe/App/Info.plist
         CODE_SIGN_ENTITLEMENTS: PhotoSwipe/App/PhotoSwipe.entitlements
         CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "-"
+        # Самопідписаний сертифікат з Keychain: macOS упізнає застосунок за ним, а не за хешем коду,
+        # тож доступ до Photos і до папок не питається після кожної збірки. Див. README.
+        CODE_SIGN_IDENTITY: "PhotoSwipe Local"
         DEVELOPMENT_TEAM: ""
         ENABLE_HARDENED_RUNTIME: NO
         SWIFT_STRICT_CONCURRENCY: complete
