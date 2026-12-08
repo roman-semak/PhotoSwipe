@@ -39,6 +39,50 @@ struct CrossMatchTests {
         #expect(found == [.init(library: "same day", folder: "f")])
     }
 
+    private func lib(_ id: String, _ seconds: TimeInterval, aspect: Double?) -> CrossMatch.LibraryEntry {
+        .init(id: id, date: t0.addingTimeInterval(seconds), aspect: aspect)
+    }
+
+    private func file(_ id: String, _ seconds: TimeInterval, aspect: Double?) -> CrossMatch.FolderEntry {
+        .init(id: id, date: t0.addingTimeInterval(seconds), precision: .absolute, aspect: aspect)
+    }
+
+    @Test("співвідношення сторін не залежить від орієнтації")
+    func aspectNormalization() {
+        #expect(CrossMatch.aspectRatio(width: 4000, height: 3000) == CrossMatch.aspectRatio(width: 3000, height: 4000))
+        #expect(CrossMatch.aspectRatio(width: 0, height: 3000) == nil)
+        // Портрет у бібліотеці й той самий кадр без EXIF-повороту у файлі проходять.
+        let portrait = CrossMatch.aspectRatio(width: 3024, height: 4032)
+        let landscape = CrossMatch.aspectRatio(width: 4032, height: 3024)
+        #expect(pairs([lib("p", 0, aspect: portrait)], [file("f", 0, aspect: landscape)]).count == 1)
+        // Невелике перемасштабування в межах допуску.
+        #expect(CrossMatch.aspectsMatch(CrossMatch.aspectRatio(width: 4032, height: 3024), CrossMatch.aspectRatio(width: 4000, height: 3000)))
+    }
+
+    @Test("різні співвідношення сторін відсікають пару, невідоме — ні")
+    func aspectFilter() {
+        let r43 = CrossMatch.aspectRatio(width: 4, height: 3)
+        let r169 = CrossMatch.aspectRatio(width: 16, height: 9)
+        let found = pairs(
+            [lib("a43", 0, aspect: r43), lib("a169", 1, aspect: r169), lib("unknown", 2, aspect: nil)],
+            [file("f", 0, aspect: r43)]
+        )
+        #expect(found == [.init(library: "a43", folder: "f"), .init(library: "unknown", folder: "f")])
+        // Невідоме співвідношення файлу не відсікає нічого.
+        let open = pairs([lib("a43", 0, aspect: r43), lib("a169", 1, aspect: r169)], [file("f", 0, aspect: nil)])
+        #expect(open.count == 2)
+    }
+
+    @Test("ліміт кандидатів на файл лишає найближчі за часом")
+    func candidateCap() {
+        let library = (0..<10).map { lib("l\($0)", Double($0) * 10) }
+        let capped = CrossMatch.candidatePairs(library: library, folder: [file("f", 41)], maxCandidatesPerFile: 3)
+        #expect(Set(capped.map(\.library)) == ["l4", "l3", "l5"])
+        #expect(capped.map(\.library) == ["l3", "l4", "l5"])
+        let all = CrossMatch.candidatePairs(library: library, folder: [file("f", 41)], maxCandidatesPerFile: nil)
+        #expect(all.count == 10)
+    }
+
     @Test("бібліотека не мусить бути відсортованою")
     func unsortedLibrary() {
         let found = pairs([lib("late", 5000), lib("hit", 10), lib("early", -5000)], [file("f", 0)])

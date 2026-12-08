@@ -11,6 +11,12 @@ actor SimilarityService {
     /// Відстань нижче цієї — кадри вважаються однією серією (бейдж серії під час перегляду).
     static let threshold: Float = 0.5
     static let cacheLimit = 600
+    /// LRU чиститься не на кожне додавання, а коли перевищено ліміт на цю величину (амортизована O(1)).
+    private static let evictionSlack = 200
+    /// `flush()` без `force` пише на диск, лише коли назбиралось стільки нових відбитків…
+    static let flushItemInterval = 2000
+    /// …або минуло стільки секунд від попереднього запису.
+    static let flushTimeInterval: TimeInterval = 60
     /// Збільшується, коли змінюється спосіб рахувати відбиток — тоді кеш перераховується.
     static let printVersion = 1
 
@@ -22,7 +28,11 @@ actor SimilarityService {
     private var stored: [String: Data]?
     private var dirty = false
     private var prints: [String: VNFeaturePrintObservation] = [:]
-    private var recent: [String] = []
+    /// Лічильник останнього доступу до розпакованого відбитка: що менший, то давніше.
+    private var lastAccess: [String: Int] = [:]
+    private var accessTick = 0
+    private var unsavedCount = 0
+    private var lastWrite = Date()
     private let log = Logger(subsystem: "local.photoswipe.PhotoSwipe", category: "similarity")
 
     /// Відстань між кадрами (0 — однакові). nil — не вдалося порахувати. Рахує відбиток, якщо його немає.
@@ -37,6 +47,34 @@ actor SimilarityService {
         return Self.distance(pa, pb)
     }
 
+    /// Найсхожіший збережений відбиток для кожного файлу: одна пересилка в актор замість `storedDistance`
+    /// на кожну пару. Результат той самий, що в `CrossMatch.groups`. Розпаковані відбитки живуть лише
+    /// на час виклику (LRU на 600 штук не витримав би випадковий доступ по всій бібліотеці), тож
+    /// кожен розпаковується один раз. Скасування завдання обриває підрахунок (решта пар — «невідомо»).
+    func bestMatches(_ pairs: [CrossMatch.Pair], threshold: Float) -> [CrossMatch.Group] {
+        let stored = loadStored()
+        var decoded: [String: VNFeaturePrintObservation] = [:]
+        var missing = Set<String>()
+        func observation(_ id: String) -> VNFeaturePrintObservation? {
+            if let known = decoded[id] { return known }
+            if missing.contains(id) { return nil }
+            if let known = prints[id] { decoded[id] = known; return known }
+            guard let data = stored[id],
+                  let observation = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)
+            else { missing.insert(id); return nil }
+            decoded[id] = observation
+            return observation
+        }
+        var checked = 0
+        var cancelled = false
+        return CrossMatch.groups(pairs: pairs, threshold: threshold) { pair in
+            checked += 1
+            if checked % 1024 == 0, Task.isCancelled { cancelled = true }
+            guard !cancelled, let a = observation(pair.library), let b = observation(pair.folder) else { return nil }
+            return Self.distance(a, b)
+        }
+    }
+
     func knownIds() -> Set<String> {
         Set(loadStored().keys)
     }
@@ -46,14 +84,21 @@ actor SimilarityService {
         _ = loadStored()
         stored?[id] = data
         dirty = true
+        unsavedCount += 1
     }
 
-    /// Записує кеш на диск, якщо щось змінилось.
-    func flush() {
-        guard dirty, let stored,
-              let data = try? PropertyListEncoder.binary.encode(CacheFile(version: Self.printVersion, items: stored))
+    /// Записує кеш на диск, якщо щось змінилось. Запис переписує весь файл, тож без `force`
+    /// він відбувається лише після `flushItemInterval` нових відбитків або `flushTimeInterval` секунд
+    /// від попереднього запису; `force` (наприкінці аналізу) пише завжди.
+    func flush(force: Bool = false) {
+        guard dirty, let stored else { return }
+        if !force, unsavedCount < Self.flushItemInterval,
+           Date().timeIntervalSince(lastWrite) < Self.flushTimeInterval { return }
+        guard let data = try? PropertyListEncoder.binary.encode(CacheFile(version: Self.printVersion, items: stored))
         else { return }
         dirty = false
+        unsavedCount = 0
+        lastWrite = Date()
         do {
             try data.write(to: Self.url, options: .atomic)
         } catch {
@@ -104,16 +149,22 @@ actor SimilarityService {
         else { return nil }
         prints[id] = observation
         touch(id)
-        if recent.count > Self.cacheLimit {
-            let evicted = recent.removeFirst()
-            prints[evicted] = nil
-        }
+        if prints.count > Self.cacheLimit + Self.evictionSlack { evict() }
         return observation
     }
 
     private func touch(_ id: String) {
-        if let i = recent.lastIndex(of: id) { recent.remove(at: i) }
-        recent.append(id)
+        accessTick += 1
+        lastAccess[id] = accessTick
+    }
+
+    /// Лишає `cacheLimit` найсвіжіших за доступом відбитків.
+    private func evict() {
+        let stale = lastAccess.sorted { $0.value < $1.value }.prefix(max(prints.count - Self.cacheLimit, 0))
+        for (id, _) in stale {
+            prints[id] = nil
+            lastAccess[id] = nil
+        }
     }
 
     // MARK: - Кеш на диску

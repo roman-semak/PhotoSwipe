@@ -17,12 +17,16 @@ enum CrossMatch {
     struct LibraryEntry: Sendable, Equatable {
         var id: String
         var date: Date
+        /// Нормалізоване співвідношення сторін (`aspectRatio`); nil — невідоме, пара не відсікається.
+        var aspect: Double? = nil
     }
 
     struct FolderEntry: Sendable, Equatable {
         var id: String
         var date: Date
         var precision: DatePrecision
+        /// Нормалізоване співвідношення сторін (`aspectRatio`); nil — невідоме, пара не відсікається.
+        var aspect: Double? = nil
     }
 
     struct Pair: Hashable, Sendable {
@@ -62,6 +66,27 @@ enum CrossMatch {
     /// Дата з файлової системи може бути датою копіювання в той самий день або сусідній.
     static let approximateTolerance: TimeInterval = 86400
 
+    /// Допустима відносна різниця співвідношень сторін: копія може бути трохи перемасштабована
+    /// чи округлена, але 4:3 і 16:9 — вже різні кадри.
+    static let aspectTolerance = 0.02
+    /// Скільки найближчих за часом кандидатів лишати на файл. Без обмеження файл з «приблизною» датою
+    /// (±доба) у великій бібліотеці дає сотні пар, а мільйони пар — це пам'ять і години порівнянь.
+    /// Справжня копія майже завжди найближча за часом, тож хвіст вікна відкидається без втрат.
+    static let maxCandidatesPerFile = 300
+
+    /// Співвідношення довшої сторони до коротшої. Не залежить від орієнтації, тож EXIF-поворот
+    /// (його ігнорують `pixelWidth/Height` файлів) не має значення. nil — розмірів немає.
+    static func aspectRatio(width: Int, height: Int) -> Double? {
+        guard width > 0, height > 0 else { return nil }
+        return Double(max(width, height)) / Double(min(width, height))
+    }
+
+    /// Чи сумісні співвідношення сторін. Якщо хоч одне невідоме — так.
+    static func aspectsMatch(_ a: Double?, _ b: Double?) -> Bool {
+        guard let a, let b else { return true }
+        return abs(a - b) <= aspectTolerance * max(a, b)
+    }
+
     static func window(for precision: DatePrecision) -> TimeInterval {
         switch precision {
         case .absolute: absoluteTolerance
@@ -80,21 +105,34 @@ enum CrossMatch {
         return min(remainder, zoneStep - remainder) <= absoluteTolerance
     }
 
-    /// Пари-кандидати за датою. Бібліотека сортується, для кожного файлу — бінарний пошук початку вікна,
-    /// тож без перебору всіх пар N×M.
-    static func candidatePairs(library: [LibraryEntry], folder: [FolderEntry]) -> [Pair] {
+    /// Пари-кандидати за датою і співвідношенням сторін. Бібліотека сортується, для кожного файлу —
+    /// бінарний пошук початку вікна, тож без перебору всіх пар N×M. `maxCandidatesPerFile` лишає
+    /// для файлу найближчі за часом пари (nil — без обмеження); порядок результату — за датою бібліотеки.
+    static func candidatePairs(
+        library: [LibraryEntry], folder: [FolderEntry], maxCandidatesPerFile: Int? = CrossMatch.maxCandidatesPerFile
+    ) -> [Pair] {
         let sorted = library.sorted { $0.date < $1.date }
         var result: [Pair] = []
+        var hits: [(index: Int, gap: TimeInterval)] = []
         for file in folder {
             let w = window(for: file.precision)
             var i = lowerBound(sorted, file.date.addingTimeInterval(-w))
             let end = file.date.addingTimeInterval(w)
+            hits.removeAll(keepingCapacity: true)
             while i < sorted.count, sorted[i].date <= end {
-                if datesMatch(library: sorted[i].date, folder: file.date, precision: file.precision) {
-                    result.append(Pair(library: sorted[i].id, folder: file.id))
+                if aspectsMatch(sorted[i].aspect, file.aspect),
+                   datesMatch(library: sorted[i].date, folder: file.date, precision: file.precision) {
+                    hits.append((i, abs(sorted[i].date.timeIntervalSince(file.date))))
                 }
                 i += 1
             }
+            if let cap = maxCandidatesPerFile, hits.count > cap {
+                // За однакової відстані — ранішій позиції, щоб результат був стабільним.
+                hits.sort { $0.gap != $1.gap ? $0.gap < $1.gap : $0.index < $1.index }
+                hits.removeSubrange(max(cap, 0)...)
+                hits.sort { $0.index < $1.index }
+            }
+            for hit in hits { result.append(Pair(library: sorted[hit.index].id, folder: file.id)) }
         }
         return result
     }
