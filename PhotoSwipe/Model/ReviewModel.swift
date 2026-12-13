@@ -27,8 +27,15 @@ final class ReviewModel {
             let assetId: String
             /// Рішення, яке було до цього (nil — не було).
             let previous: Decision?
-            /// Чи було фото в обраному до натискання ↑ (nil — «обране» не змінювалось).
+            /// Чи було фото в обраному до цієї дії (nil — «обране» не змінювалось).
             let wasFavorite: Bool?
+        }
+
+        /// Додавання фото в альбом чи прибирання з нього.
+        struct AlbumChange {
+            let albumId: String
+            let assetId: String
+            let added: Bool
         }
 
         let changes: [Change]
@@ -36,6 +43,7 @@ final class ReviewModel {
         var trashed: [FolderService.TrashedFile] = []
         /// Папка, з якої їх переміщено (bookmark): доступ sandbox до неї потрібен, щоб повернути файли.
         var trashScope: FolderService.Scope?
+        var album: AlbumChange?
         /// Елемент, який показати після скасування.
         let focusId: String
     }
@@ -113,8 +121,14 @@ final class ReviewModel {
 
     /// Швидкість відтворення відео ([ ]); лишається між відео.
     private(set) var playbackRate: Float = 1
-    /// Коротка підказка після перемотування чи зміни швидкості: «1:23 / 4:56 · 2×».
-    private(set) var playbackHint: String?
+    /// Коротка підказка: «1:23 / 4:56 · 2×» після перемотування, «Додано в «Дача»» після ↩.
+    private(set) var hint: String?
+
+    // Меню альбомів (↑)
+    var isAlbumMenuPresented = false
+    private(set) var albumMenu: AlbumMenu.Target?
+    private static let recentAlbumsKey = "recentAlbumIds"
+    @ObservationIgnored private var recentAlbums = UserDefaults.standard.stringArray(forKey: recentAlbumsKey) ?? []
 
     /// Розкадровка поточного відео.
     enum Storyboard {
@@ -316,9 +330,9 @@ final class ReviewModel {
         let id = ids[index]
 
         var wasFavorite: Bool?
-        if kind == .favorite {
-            wasFavorite = asset.isFavorite
-            if !asset.isFavorite { setFavorite(id, true) }
+        if kind == .favorite, !(library.isFavorite(id) ?? asset.isFavorite) {
+            wasFavorite = false
+            setFavorite(id, true)
         }
 
         let decision = Decision(
@@ -332,23 +346,42 @@ final class ReviewModel {
         show()
     }
 
-    /// Записує рішення одним пакетом і кладе їх у стек undo як одну дію.
-    private func commit(_ decisions: [(Decision, wasFavorite: Bool?)], trashed: [FolderService.TrashedFile] = [],
-                        trashScope: FolderService.Scope? = nil, focusId: String) {
-        guard !decisions.isEmpty || !trashed.isEmpty else { return }
-        var undoChanges: [UndoEntry.Change] = []
-        undoChanges.reserveCapacity(decisions.count)
-        for (decision, wasFavorite) in decisions {
-            let previous = store.decision(for: decision.assetId)
-            undoChanges.append(.init(assetId: decision.assetId, previous: previous, wasFavorite: wasFavorite))
-            adjustCounters(removing: previous, adding: decision)
+    /// ↓: у чергу ↔ зняти з черги. Лишаємось на фото.
+    func toggleQueue() {
+        guard let index, let asset = currentAsset else { return }
+        let id = ids[index]
+        if store.decision(for: id)?.kind == .delete {
+            commit([], cleared: [(id, nil)], focusId: id)
+        } else {
+            let decision = Decision(assetId: id, kind: .delete, decidedAt: .now, bytes: LibraryService.fileSize(of: asset))
+            commit([(decision, nil)], focusId: id)
+            stats.record()
         }
-        save { try store.write(decisions.map { ($0.0.assetId, $0.0) }) }
+    }
 
-        for (decision, _) in decisions { sessionDecided.insert(decision.assetId) }
-        decisionsVersion += 1
+    /// Записує рішення (і зняття рішень — `cleared`) одним пакетом і кладе все в стек undo як одну дію.
+    private func commit(_ decisions: [(Decision, wasFavorite: Bool?)], cleared: [(id: String, wasFavorite: Bool?)] = [],
+                        trashed: [FolderService.TrashedFile] = [], trashScope: FolderService.Scope? = nil,
+                        album: UndoEntry.AlbumChange? = nil, focusId: String) {
+        guard !decisions.isEmpty || !cleared.isEmpty || !trashed.isEmpty || album != nil else { return }
+        let changed: [(id: String, decision: Decision?, wasFavorite: Bool?)] =
+            decisions.map { ($0.0.assetId, $0.0, $0.wasFavorite) } + cleared.map { ($0.id, nil, $0.wasFavorite) }
+        var undoChanges: [UndoEntry.Change] = []
+        undoChanges.reserveCapacity(changed.count)
+        for change in changed {
+            let previous = store.decision(for: change.id)
+            undoChanges.append(.init(assetId: change.id, previous: previous, wasFavorite: change.wasFavorite))
+            adjustCounters(removing: previous, adding: change.decision)
+            sessionDecided.insert(change.id)
+        }
+        if !changed.isEmpty {
+            save { try store.write(changed.map { ($0.id, $0.decision) }) }
+            decisionsVersion += 1
+        }
+        if let id = currentAsset?.localIdentifier { currentDecision = store.decision(for: id) }
 
-        undoStack.append(UndoEntry(changes: undoChanges, trashed: trashed, trashScope: trashScope, focusId: focusId))
+        undoStack.append(UndoEntry(changes: undoChanges, trashed: trashed, trashScope: trashScope,
+                                   album: album, focusId: focusId))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
     }
 
@@ -358,10 +391,11 @@ final class ReviewModel {
 
         for change in entry.changes {
             adjustCounters(removing: store.decision(for: change.assetId), adding: change.previous)
-            if change.wasFavorite == false {
-                setFavorite(change.assetId, false)
+            if let wasFavorite = change.wasFavorite {
+                setFavorite(change.assetId, wasFavorite)
             }
         }
+        if let album = entry.album { revert(album) }
         if !entry.changes.isEmpty {
             save { try store.write(entry.changes.map { ($0.assetId, $0.previous) }) }
             decisionsVersion += 1
@@ -422,9 +456,136 @@ final class ReviewModel {
         Task {
             do {
                 try await changes.setFavorite(assetId: id, value)
+                if currentAsset?.localIdentifier == id { refreshInfo() }
             } catch {
                 message = "Не вдалося змінити «обране»: \(error.localizedDescription)"
             }
+        }
+    }
+
+    // MARK: - Альбоми (↑, ↩)
+
+    /// Альбоми для меню: останні використані спершу, без дзеркала черги «PhotoSwipe Trash».
+    private func menuAlbums() -> [AlbumMenu.Album] {
+        let trashId = UserDefaults.standard.string(forKey: Self.queueAlbumIdKey)
+        let albums = library.editableAlbums().filter { $0.id != trashId && $0.title != AlbumSync.albumTitle }
+        return AlbumMenu.ordered(albums, recent: recentAlbums)
+    }
+
+    func openAlbumMenu() {
+        guard let index, currentAsset != nil else { return }
+        let id = ids[index]
+        albumMenu = AlbumMenu.Target(assetId: id, albums: menuAlbums(), memberOf: library.albumIds(containing: id),
+                                     isFavorite: library.isFavorite(id) ?? false)
+        isAlbumMenuPresented = true
+    }
+
+    /// Вибір альбому в меню: додати, а якщо фото вже там — прибрати.
+    func toggleAlbum(_ album: AlbumMenu.Album) {
+        guard let menu = albumMenu else { return }
+        changeAlbum(album, assetId: menu.assetId, add: !menu.memberOf.contains(album.id))
+    }
+
+    /// ↩: додати в останній використаний альбом, не відкриваючи меню.
+    func addToLastAlbum() {
+        guard let index, currentAsset != nil else { return }
+        let id = ids[index]
+        guard let album = menuAlbums().first, recentAlbums.contains(album.id) else {
+            flashHint("Спершу вибери альбом у меню ↑")
+            return
+        }
+        guard !library.albumIds(containing: id).contains(album.id) else {
+            flashHint("Уже в «\(album.title)»")
+            return
+        }
+        changeAlbum(album, assetId: id, add: true)
+    }
+
+    func createAlbumAndAdd(_ title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let assetId = albumMenu?.assetId else { return }
+        Task {
+            do {
+                let album = AlbumMenu.Album(id: try await changes.createAlbum(title: title), title: title)
+                library.reloadAlbums()
+                if albumMenu?.assetId == assetId { albumMenu?.albums.insert(album, at: 0) }
+                changeAlbum(album, assetId: assetId, add: true)
+            } catch {
+                report("Не вдалося створити альбом: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Галочка в меню міняється одразу; запис у undo — лише після успішної зміни в Photos.
+    private func changeAlbum(_ album: AlbumMenu.Album, assetId: String, add: Bool) {
+        setMembership(album.id, assetId: assetId, add)
+        albumMenu?.error = nil
+        Task {
+            do {
+                try await changes.setAlbumMembership(assetId: assetId, albumId: album.id, add)
+            } catch {
+                setMembership(album.id, assetId: assetId, !add)
+                report("Не вдалося змінити альбом «\(album.title)»: \(error.localizedDescription)")
+                return
+            }
+            if add {
+                recentAlbums = AlbumMenu.remember(album.id, in: recentAlbums)
+                UserDefaults.standard.set(recentAlbums, forKey: Self.recentAlbumsKey)
+            }
+            // Фото, яке кладуть в альбом, не має лишатися в черзі на видалення.
+            let unqueue = add && store.decision(for: assetId)?.kind == .delete
+            commit([], cleared: unqueue ? [(assetId, nil)] : [],
+                   album: .init(albumId: album.id, assetId: assetId, added: add), focusId: assetId)
+            flashHint((add ? "Додано в «\(album.title)»" : "Прибрано з «\(album.title)»") + (unqueue ? " · знято з черги" : ""))
+        }
+    }
+
+    private func setMembership(_ albumId: String, assetId: String, _ isMember: Bool) {
+        guard albumMenu?.assetId == assetId else { return }
+        if isMember { albumMenu?.memberOf.insert(albumId) } else { albumMenu?.memberOf.remove(albumId) }
+    }
+
+    private func revert(_ change: UndoEntry.AlbumChange) {
+        Task {
+            do {
+                try await changes.setAlbumMembership(assetId: change.assetId, albumId: change.albumId, !change.added)
+            } catch {
+                message = "Не вдалося скасувати зміну альбому: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func report(_ error: String) {
+        message = error
+        albumMenu?.error = error
+    }
+
+    /// Пункт «Обране» в меню: поставити чи зняти, без переходу далі.
+    func toggleFavoriteInMenu() {
+        guard let menu = albumMenu else { return }
+        let id = menu.assetId
+        let wasFavorite = menu.isFavorite
+        albumMenu?.isFavorite = !wasFavorite
+        setFavorite(id, !wasFavorite)
+        let current = store.decision(for: id)
+        if !wasFavorite {
+            commit([(Decision(assetId: id, kind: .favorite, decidedAt: .now), false)], focusId: id)
+            stats.record()
+        } else if let current, current.kind != .favorite {
+            commit([(current, true)], focusId: id)
+        } else {
+            commit([], cleared: [(id, true)], focusId: id)
+        }
+    }
+
+    /// Пункт «Відкласти» в меню: відкласти чи зняти, без переходу далі.
+    func toggleSkipInMenu() {
+        guard let id = albumMenu?.assetId else { return }
+        if store.decision(for: id)?.kind == .skip {
+            commit([], cleared: [(id, nil)], focusId: id)
+        } else {
+            commit([(Decision(assetId: id, kind: .skip, decidedAt: .now), nil)], focusId: id)
+            stats.record()
         }
     }
 
@@ -1483,13 +1644,25 @@ final class ReviewModel {
         isVisible(position) || sessionDecided.contains(ids[position])
     }
 
-    /// →: наступний кадр без рішення. Якщо далі нічого — по колу до непереглянутих чи відкладених.
-    func next() {
+    /// →: фото без рішення отримує «залишити», далі наступний кадр.
+    /// Якщо далі нічого — по колу до непереглянутих чи відкладених.
+    /// `markKeep == false` (утримана клавіша) — лише гортання.
+    func next(markKeep: Bool = true) {
         guard !ids.isEmpty, let index else { return }
+        var marked = false
+        if markKeep, currentAsset != nil,
+           AlbumMenu.keepsOnAdvance(store.decision(for: ids[index]), roundStart: roundStart) {
+            let id = ids[index]
+            commit([(Decision(assetId: id, kind: .keep, decidedAt: .now), nil)], focusId: id)
+            stats.record()
+            marked = true
+        }
         if let p = (index + 1..<ids.count).first(where: isBrowsable) {
             self.index = p
         } else if let p = nextVisible(from: index + 1), p != index {
             self.index = p
+        } else if marked, !isVisible(index) {
+            self.index = nil // щойно оцінене було останнім непереглянутим
         } else {
             return
         }
@@ -1638,12 +1811,17 @@ final class ReviewModel {
             parts.append(text)
         }
         parts.append(playbackRate.formatted(.number.precision(.fractionLength(0...1))) + "×")
-        playbackHint = parts.joined(separator: " · ")
+        flashHint(parts.joined(separator: " · "))
+    }
+
+    /// Показує коротку підказку на півтори секунди.
+    private func flashHint(_ text: String) {
+        hint = text
         hintTask?.cancel()
         hintTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            self?.playbackHint = nil
+            self?.hint = nil
         }
     }
 
@@ -1770,7 +1948,7 @@ final class ReviewModel {
     func endSwipe(_ total: CGSize, vertical: Bool, threshold: CGFloat) {
         swipeOffset = .zero
         if vertical {
-            if total.height < -threshold { decide(.keep) } else if total.height > threshold { decide(.delete) }
+            if total.height < -threshold { openAlbumMenu() } else if total.height > threshold { toggleQueue() }
         } else {
             if total.width < -threshold { next() } else if total.width > threshold { previous() }
         }
@@ -1842,6 +2020,7 @@ final class ReviewModel {
         loadError = nil
 
         guard let index, let assets, let asset = asset(at: index) else {
+            isAlbumMenuPresented = false
             currentAsset = nil
             currentDecision = nil
             currentQuality = nil
@@ -1854,6 +2033,8 @@ final class ReviewModel {
         }
 
         let id = asset.localIdentifier
+        // Меню альбомів стосується одного фото: показано інше — закрити.
+        if albumMenu?.assetId != id { isAlbumMenuPresented = false }
         currentAsset = asset
         currentDecision = store.decision(for: id)
         updateSeries(around: index)

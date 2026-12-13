@@ -23,26 +23,27 @@ struct PhotoSwipeApp: App {
             CommandGroup(replacing: .undoRedo) {
                 Button("Скасувати рішення") { review.undo() }
                     .keyboardShortcut("z", modifiers: .command)
-                    .disabled(!review.canUndo)
+                    .disabled(!review.canUndo || review.isAlbumMenuPresented)
             }
             CommandGroup(after: .undoRedo) {
                 Divider()
                 Button("Черга на видалення…") { review.openQueue() }
                     .keyboardShortcut(.delete, modifiers: .command)
-                    .disabled(!library.hasAccess || review.isPreparing || review.isQueuePresented)
+                    .disabled(!library.hasAccess || review.isPreparing || review.isQueuePresented || review.isAlbumMenuPresented)
                 Button("Схожі кадри…") { review.openSimilar() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
-                    .disabled(!library.hasAccess || review.isPreparing)
+                    .disabled(!library.hasAccess || review.isPreparing || review.isAlbumMenuPresented)
                 Button("Порівняти з папкою…") { review.openFolderCompare() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
-                    .disabled(!library.hasAccess || review.isPreparing)
+                    .disabled(!library.hasAccess || review.isPreparing || review.isAlbumMenuPresented)
                 Button("Статистика…") { review.isStatsPresented = true }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
-                    .disabled(!library.hasAccess)
+                    .disabled(!library.hasAccess || review.isAlbumMenuPresented)
             }
             CommandGroup(replacing: .help) {
                 Button("Клавіші PhotoSwipe") { review.isHelpPresented = true }
                     .keyboardShortcut("/", modifiers: .command)
+                    .disabled(review.isAlbumMenuPresented)
             }
         }
     }

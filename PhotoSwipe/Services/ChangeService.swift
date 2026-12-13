@@ -1,6 +1,6 @@
 import Photos
 
-/// Єдине місце, яке змінює бібліотеку Photos: «обране», альбом «PhotoSwipe Trash» і пакетне видалення.
+/// Єдине місце, яке змінює бібліотеку Photos: «обране», альбоми і пакетне видалення.
 @MainActor
 final class ChangeService {
     struct DeleteReport: Sendable {
@@ -23,8 +23,31 @@ final class ChangeService {
     }
 
     enum AlbumError: LocalizedError {
-        case notCreated
-        var errorDescription: String? { "Не вдалося створити альбом у Photos." }
+        case notCreated, notFound
+        var errorDescription: String? {
+            switch self {
+            case .notCreated: "Не вдалося створити альбом у Photos."
+            case .notFound: "Альбому вже немає в Photos."
+            }
+        }
+    }
+
+    /// Створює альбом і повертає його ідентифікатор.
+    func createAlbum(title: String) async throws -> String {
+        let created = CreatedId()
+        try await PHPhotoLibrary.shared().performChanges(Self.createAlbumBlock(title: title, into: created))
+        guard let id = created.value else { throw AlbumError.notCreated }
+        return id
+    }
+
+    /// Додає фото в альбом або прибирає з нього. Прибирання НЕ видаляє фото з бібліотеки.
+    func setAlbumMembership(assetId: String, albumId: String, _ isMember: Bool) async throws {
+        guard PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [albumId], options: nil).firstObject != nil else {
+            throw AlbumError.notFound
+        }
+        try await PHPhotoLibrary.shared().performChanges(
+            Self.albumBlock(albumId: albumId, add: isMember ? [assetId] : [], remove: isMember ? [] : [assetId])
+        )
     }
 
     /// Робить так, щоб альбом «PhotoSwipe Trash» містив рівно `wanted`.
@@ -36,11 +59,8 @@ final class ChangeService {
             PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [$0], options: nil).firstObject
         }
         if album == nil {
-            let created = CreatedId()
-            try await PHPhotoLibrary.shared().performChanges(Self.createAlbumBlock(into: created))
-            album = created.value.flatMap {
-                PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [$0], options: nil).firstObject
-            }
+            let id = try await createAlbum(title: AlbumSync.albumTitle)
+            album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
         }
         guard let album else { throw AlbumError.notCreated }
 
@@ -105,9 +125,9 @@ final class ChangeService {
         }
     }
 
-    nonisolated private static func createAlbumBlock(into created: CreatedId) -> @Sendable () -> Void {
+    nonisolated private static func createAlbumBlock(title: String, into created: CreatedId) -> @Sendable () -> Void {
         {
-            let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: AlbumSync.albumTitle)
+            let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
             created.value = request.placeholderForCreatedAssetCollection.localIdentifier
         }
     }

@@ -44,6 +44,7 @@ targets:
     # тож не запускають вікно і не потребують доступу до Photos.
     sources:
       - path: PhotoSwipeTests
+      - path: PhotoSwipe/Model/AlbumMenu.swift
       - path: PhotoSwipe/Model/AlbumSync.swift
       - path: PhotoSwipe/Model/AutoMark.swift
       - path: PhotoSwipe/Model/CrossMatch.swift

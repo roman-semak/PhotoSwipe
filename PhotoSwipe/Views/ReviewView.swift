@@ -90,6 +90,9 @@ struct ReviewView: View {
         }) {
             FolderCompareView()
         }
+        .sheet(isPresented: $model.isAlbumMenuPresented, onDismiss: { isFocused = true }) {
+            AlbumMenuView()
+        }
         .sheet(isPresented: $model.isHelpPresented, onDismiss: { isFocused = true }) {
             HelpView()
         }
@@ -103,8 +106,8 @@ struct ReviewView: View {
         .task(id: model.library.version) { await model.rebuild() }
     }
 
-    /// ← → гортають (з автоповтором). Рішення — лише натискання без автоповтору,
-    /// щоб утримана клавіша не прийняла десятки рішень.
+    /// ← → гортають (з автоповтором). Рішення (зокрема «залишити» на →) — лише натискання
+    /// без автоповтору, щоб утримана клавіша не прийняла десятки рішень.
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         let shift = press.modifiers.contains(.shift)
@@ -114,7 +117,7 @@ struct ReviewView: View {
             if shift { model.seek(by: -ReviewModel.seekStep) } else { model.previous() }
             return .handled
         case .rightArrow:
-            if shift { model.seek(by: ReviewModel.seekStep) } else { model.next() }
+            if shift { model.seek(by: ReviewModel.seekStep) } else { model.next(markKeep: press.phase == .down) }
             return .handled
         default:
             break
@@ -126,10 +129,13 @@ struct ReviewView: View {
             withAnimation(.easeOut(duration: 0.2)) { model.zoom.reset() }
             return .handled
         case .upArrow:
-            model.decide(shift ? .favorite : .keep)
+            if shift { model.decide(.favorite) } else { model.openAlbumMenu() }
             return .handled
         case .downArrow:
-            model.decide(shift ? .skip : .delete)
+            if shift { model.decide(.skip) } else { model.toggleQueue() }
+            return .handled
+        case .return:
+            model.addToLastAlbum()
             return .handled
         case .space:
             model.togglePlayback()
@@ -178,7 +184,7 @@ private struct StatusBar: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text("← → гортати · ↑ залишити · ↓ у чергу · ⇧↑ обране · ⇧↓ відкласти · ? — усі клавіші")
+            Text("→ залишити · ← назад · ↓ у чергу / зняти · ↑ альбоми · ↩ в останній · ? — усі клавіші")
                 .lineLimit(1)
                 .truncationMode(.head)
         }

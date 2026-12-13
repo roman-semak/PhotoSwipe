@@ -20,10 +20,7 @@ final class LibraryService {
     /// Альбоми користувача для фільтра «Альбом».
     private(set) var albums: [Album] = []
 
-    struct Album: Identifiable, Hashable {
-        let id: String
-        let title: String
-    }
+    typealias Album = AlbumMenu.Album
 
     /// Уся бібліотека (фото й відео), для статистики.
     @ObservationIgnored private(set) var allAssets: PHFetchResult<PHAsset>?
@@ -114,13 +111,45 @@ final class LibraryService {
         return PHAsset.fetchAssets(with: options)
     }
 
-    private static func userAlbums() -> [Album] {
+    private static func userAlbums(editableOnly: Bool = false) -> [Album] {
         let collections = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
         var result: [Album] = []
         collections.enumerateObjects { collection, _, _ in
+            if editableOnly, !collection.canPerform(.addContent) { return }
             result.append(Album(id: collection.localIdentifier, title: collection.localizedTitle ?? "Без назви"))
         }
         return result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    /// Перечитує список альбомів (спостереження за бібліотекою нові альбоми не повідомляє).
+    func reloadAlbums() {
+        albums = Self.userAlbums()
+    }
+
+    /// Альбоми, куди можна додати фото. Читаються щоразу, щоб бачити створені в Photos.
+    func editableAlbums() -> [Album] {
+        reloadAlbums()
+        return Self.userAlbums(editableOnly: true)
+    }
+
+    /// У яких альбомах користувача є це фото.
+    func albumIds(containing assetId: String) -> Set<String> {
+        guard let asset = Self.asset(assetId) else { return [] }
+        var result: Set<String> = []
+        PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+            .enumerateObjects { collection, _, _ in result.insert(collection.localIdentifier) }
+        return result
+    }
+
+    /// Чинне «обране»: PHAsset, отриманий раніше, свого стану не оновлює.
+    func isFavorite(_ assetId: String) -> Bool? {
+        Self.asset(assetId)?.isFavorite
+    }
+
+    private static func asset(_ id: String) -> PHAsset? {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        return PHAsset.fetchAssets(withLocalIdentifiers: [id], options: options).firstObject
     }
 
     /// Рік і localIdentifier кожного елемента бібліотеки (для статистики за роками). Рахується у фоні.

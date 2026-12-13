@@ -16,7 +16,7 @@ struct AssetView: View {
                 .rotationEffect(.degrees(Double(model.swipeOffset.width) / 40))
                 .animation(.spring(duration: 0.25), value: model.swipeOffset == .zero)
 
-            SwipeHint(offset: model.swipeOffset)
+            SwipeHint(offset: model.swipeOffset, isQueued: model.currentDecision?.kind == .delete)
 
             if model.isLoading || model.isLoadingPlayback || model.isLoadingZoom {
                 LoadingBadge(progress: model.isLoadingPlayback ? nil : (model.isLoadingZoom ? model.zoomProgress : model.cloudProgress),
@@ -66,7 +66,7 @@ struct AssetView: View {
             .padding(12)
 
             VStack(spacing: 8) {
-                if let hint = model.playbackHint {
+                if let hint = model.hint {
                     Text(hint)
                         .font(.title3.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 14)
@@ -136,22 +136,30 @@ private final class KeyPassingPlayerView: AVPlayerView {
     override var acceptsFirstResponder: Bool { false }
 }
 
-/// Підказка під час свайпу: вгору — «Залишити», вниз — «У чергу».
+/// Підказка під час свайпу: вгору — «Альбоми», вниз — «У чергу» або «Зняти з черги».
 private struct SwipeHint: View {
     let offset: CGSize
+    let isQueued: Bool
 
     var body: some View {
         let progress = min(1, abs(offset.height) / SwipeNSView.threshold)
         if offset.height != 0, progress > 0.15 {
-            let kind: Decision.Kind = offset.height < 0 ? .keep : .delete
-            Label(kind == .keep ? "Залишити" : "У чергу", systemImage: kind.icon)
+            let isUp = offset.height < 0
+            let (title, icon, color): (String, String, Color) = if isUp {
+                ("Альбоми", "rectangle.stack.badge.plus", .blue)
+            } else if isQueued {
+                ("Зняти з черги", "arrow.uturn.backward", .gray)
+            } else {
+                ("У чергу", Decision.Kind.delete.icon, Decision.Kind.delete.color)
+            }
+            Label(title, systemImage: icon)
                 .font(.title.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
-                .background(kind.color.opacity(0.35 + 0.55 * progress), in: Capsule())
+                .background(color.opacity(0.35 + 0.55 * progress), in: Capsule())
                 .scaleEffect(0.85 + 0.15 * progress)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: kind == .keep ? .top : .bottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isUp ? .top : .bottom)
                 .padding(40)
                 .allowsHitTesting(false)
         }

@@ -16,17 +16,24 @@ enum KeyHelp {
 
     static let sections: [Section] = [
         Section(title: "Перегляд", items: [
-            Item(keys: "← →", action: "гортати, як у галереї"),
-            Item(keys: "свайп ← →", action: "те саме двома пальцями на трекпаді"),
+            Item(keys: "→ або свайп вліво", action: "залишити й далі"),
+            Item(keys: "← або свайп вправо", action: "назад, без змін"),
+            Item(keys: "утримувати ← →", action: "гортати без рішень"),
             Item(keys: "I", action: "інформація про фото"),
             Item(keys: "клік у стрічці", action: "перейти до кадру"),
         ]),
         Section(title: "Рішення", items: [
-            Item(keys: "↑ або свайп вгору", action: "залишити"),
-            Item(keys: "↓ або свайп вниз", action: "у чергу на видалення"),
-            Item(keys: "⇧↑", action: "в обране"),
-            Item(keys: "⇧↓", action: "відкласти"),
+            Item(keys: "↓ або свайп вниз", action: "у чергу / зняти з черги"),
+            Item(keys: "⇧↑", action: "в обране й далі"),
+            Item(keys: "⇧↓", action: "відкласти й далі"),
             Item(keys: "⌘Z", action: "скасувати останню дію"),
+        ]),
+        Section(title: "Альбоми", items: [
+            Item(keys: "↑ або свайп вгору", action: "меню альбомів"),
+            Item(keys: "↩", action: "в останній альбом"),
+            Item(keys: "↑↓ і ↩ у меню", action: "додати / прибрати"),
+            Item(keys: "1–9 у меню", action: "перші девʼять альбомів"),
+            Item(keys: "Esc", action: "закрити меню"),
         ]),
         Section(title: "Зум", items: [
             Item(keys: "подвійний клік або Z", action: "вписати ↔ 1:1"),
