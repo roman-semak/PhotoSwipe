@@ -41,6 +41,19 @@ struct QualityMetrics: Codable, Sendable, Equatable {
     var aesthetics: Double?
     /// Vision вважає кадр утилітарним: документ, чек, скріншот екрана.
     var isUtility: Bool?
+    /// Скільки облич знайдено; nil — обличчя ще не аналізувались (запис зі старого кешу).
+    var faceCount: Int?
+    /// Середня якість знімка облич (Vision face capture quality), 0…1; nil — облич немає.
+    var faceQuality: Double?
+
+    /// Штраф за темний чи пересвічений кадр, 0 — експозиція в нормі.
+    var exposurePenalty: Double {
+        let dark = Self.clamp((Threshold.darkLuma * 1.6 - meanLuma) / (Threshold.darkLuma * 1.6))
+        let clipped = Self.clamp((clippedHigh - 0.2) / 0.6)
+        return 0.8 * dark + 0.6 * clipped
+    }
+
+    private static func clamp(_ x: Double) -> Double { min(max(x, 0), 1) }
 
     var flags: Set<QualityFlag> {
         var flags: Set<QualityFlag> = []
@@ -56,11 +69,9 @@ struct QualityMetrics: Codable, Sendable, Equatable {
 
     /// Більше — ймовірніше сміття. Для порядку «Спершу ймовірне сміття».
     var junkScore: Double {
-        func clamp(_ x: Double) -> Double { min(max(x, 0), 1) }
-        var score = clamp((Threshold.blurrySharpness * 3 - sharpness) / (Threshold.blurrySharpness * 3))
-        score += 0.8 * clamp((Threshold.darkLuma * 1.6 - meanLuma) / (Threshold.darkLuma * 1.6))
-        score += 0.6 * clamp((clippedHigh - 0.2) / 0.6)
-        if let aesthetics { score += clamp(-aesthetics) }
+        var score = Self.clamp((Threshold.blurrySharpness * 3 - sharpness) / (Threshold.blurrySharpness * 3))
+        score += exposurePenalty
+        if let aesthetics { score += Self.clamp(-aesthetics) }
         if isUtility == true { score += 0.5 }
         return score
     }

@@ -54,12 +54,15 @@ enum KeyHelp {
             Item(keys: "← → ↑ у порівнянні", action: "лівий / правий / обидва"),
         ]),
         Section(title: "Схожі кадри", items: [
-            Item(keys: "D або ⌘⇧D", action: "знайти схожі по всьому фільтру"),
-            Item(keys: "↑ ↓", action: "попередня / наступна група"),
+            Item(keys: "D, ⌘2 або ⌘⇧D", action: "вкладка «Схожі кадри»"),
+            Item(keys: "↩ або →", action: "записати групу (решта в чергу) і далі"),
+            Item(keys: "↑ ↓ або ←", action: "гортати групи без запису"),
             Item(keys: "клік", action: "залишити / прибрати кадр"),
             Item(keys: "A / ⇧A", action: "автовибір у групі / у всіх"),
             Item(keys: "C", action: "порівняти групу попарно"),
-            Item(keys: "↩", action: "застосувати до всіх груп"),
+            Item(keys: "S", action: "пропустити групу"),
+            Item(keys: "⌘Z", action: "повернути записані групи"),
+            Item(keys: "Esc або ⌘1", action: "назад до перегляду"),
         ]),
         Section(title: "Порівняння з папкою", items: [
             Item(keys: "⌘⇧F", action: "знайти копії між Photos і папкою"),

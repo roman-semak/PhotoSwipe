@@ -37,7 +37,9 @@ enum SimilarGrouping {
         var level: Level = .normal
         /// Найбільший проміжок між сусідніми кадрами групи, секунди.
         var window: TimeInterval = 300
-        var rule: AutoMark.Rule = .quality
+        var rule: AutoMark.Rule = .smart
+        /// Ваги комбінованого правила.
+        var weights = AutoMark.Weights()
         var keepFavorites = true
         /// Не показувати групи, де всі кадри вже мають рішення.
         var skipDecided = true
@@ -51,7 +53,11 @@ enum SimilarGrouping {
             let defaults = Settings()
             level = try c.decodeIfPresent(Level.self, forKey: .level) ?? defaults.level
             window = try c.decodeIfPresent(TimeInterval.self, forKey: .window) ?? defaults.window
-            rule = try c.decodeIfPresent(AutoMark.Rule.self, forKey: .rule) ?? defaults.rule
+            // Налаштування, збережені до появи комбінованого правила, переходять на нього.
+            if let saved = try c.decodeIfPresent(AutoMark.Weights.self, forKey: .weights) {
+                weights = saved
+                rule = try c.decodeIfPresent(AutoMark.Rule.self, forKey: .rule) ?? defaults.rule
+            }
             keepFavorites = try c.decodeIfPresent(Bool.self, forKey: .keepFavorites) ?? defaults.keepFavorites
             skipDecided = try c.decodeIfPresent(Bool.self, forKey: .skipDecided) ?? defaults.skipDecided
         }

@@ -30,7 +30,13 @@ struct PhotoSwipeApp: App {
                 Button("Черга на видалення…") { review.openQueue() }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(!library.hasAccess || review.isPreparing || review.isQueuePresented || review.isAlbumMenuPresented)
-                Button("Схожі кадри…") { review.openSimilar() }
+                Button("Перегляд") { review.tab = .review }
+                    .keyboardShortcut("1", modifiers: .command)
+                    .disabled(!library.hasAccess || review.isAlbumMenuPresented)
+                Button("Схожі кадри") { review.openSimilar() }
+                    .keyboardShortcut("2", modifiers: .command)
+                    .disabled(!library.hasAccess || review.isPreparing || review.isAlbumMenuPresented)
+                Button("Знайти схожі кадри") { review.openSimilar() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(!library.hasAccess || review.isPreparing || review.isAlbumMenuPresented)
                 Button("Порівняти з папкою…") { review.openFolderCompare() }

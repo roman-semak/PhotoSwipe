@@ -44,6 +44,8 @@ final class ReviewModel {
         /// Папка, з якої їх переміщено (bookmark): доступ sandbox до неї потрібен, щоб повернути файли.
         var trashScope: FolderService.Scope?
         var album: AlbumChange?
+        /// Групи схожих, прибрані цією дією: ⌘Z повертає їх у список.
+        var similar: SimilarScan.Confirmation?
         /// Елемент, який показати після скасування.
         let focusId: String
     }
@@ -123,6 +125,21 @@ final class ReviewModel {
     private(set) var playbackRate: Float = 1
     /// Коротка підказка: «1:23 / 4:56 · 2×» після перемотування, «Додано в «Дача»» після ↩.
     private(set) var hint: String?
+
+    enum Tab: Hashable {
+        case review, similar
+    }
+
+    /// Вкладка головного вікна.
+    var tab = Tab.review {
+        didSet {
+            guard tab != oldValue else { return }
+            tabChanged()
+        }
+    }
+
+    /// Рішення поточного фото в мить переходу на «Схожі кадри».
+    @ObservationIgnored private var decisionOnLeave: Decision.Kind?
 
     // Меню альбомів (↑)
     var isAlbumMenuPresented = false
@@ -220,6 +237,7 @@ final class ReviewModel {
             apply(assets: nil, order: [], ids: [], sizes: nil)
             return
         }
+        similarLibraryChanged()
         let filterChanged = builtFilter != filter
         let targetFilter = filter
         if filterChanged || assets == nil {
@@ -362,8 +380,9 @@ final class ReviewModel {
     /// Записує рішення (і зняття рішень — `cleared`) одним пакетом і кладе все в стек undo як одну дію.
     private func commit(_ decisions: [(Decision, wasFavorite: Bool?)], cleared: [(id: String, wasFavorite: Bool?)] = [],
                         trashed: [FolderService.TrashedFile] = [], trashScope: FolderService.Scope? = nil,
-                        album: UndoEntry.AlbumChange? = nil, focusId: String) {
-        guard !decisions.isEmpty || !cleared.isEmpty || !trashed.isEmpty || album != nil else { return }
+                        album: UndoEntry.AlbumChange? = nil, similar: SimilarScan.Confirmation? = nil,
+                        focusId: String) {
+        guard !decisions.isEmpty || !cleared.isEmpty || !trashed.isEmpty || album != nil || similar != nil else { return }
         let changed: [(id: String, decision: Decision?, wasFavorite: Bool?)] =
             decisions.map { ($0.0.assetId, $0.0, $0.wasFavorite) } + cleared.map { ($0.id, nil, $0.wasFavorite) }
         var undoChanges: [UndoEntry.Change] = []
@@ -381,7 +400,7 @@ final class ReviewModel {
         if let id = currentAsset?.localIdentifier { currentDecision = store.decision(for: id) }
 
         undoStack.append(UndoEntry(changes: undoChanges, trashed: trashed, trashScope: trashScope,
-                                   album: album, focusId: focusId))
+                                   album: album, similar: similar, focusId: focusId))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
     }
 
@@ -396,6 +415,11 @@ final class ReviewModel {
             }
         }
         if let album = entry.album { revert(album) }
+        if let similar = entry.similar {
+            similarScan.restore(similar)
+            // Частину кадрів групи могли вже видалити з черги.
+            pruneSimilar(checking: similar.removed.map(\.group))
+        }
         if !entry.changes.isEmpty {
             save { try store.write(entry.changes.map { ($0.assetId, $0.previous) }) }
             decisionsVersion += 1
@@ -404,7 +428,8 @@ final class ReviewModel {
         if !entry.trashed.isEmpty { restoreTrashed(entry) }
 
         // Фото могло випасти з фільтра або зникнути з бібліотеки — тоді рішення все одно відкочено.
-        if let position = positionById[entry.focusId] {
+        // Скасування групи у «Схожих кадрах» не зсуває місце в перегляді.
+        if entry.similar == nil || tab == .review, let position = positionById[entry.focusId] {
             index = position
         } else if index == nil {
             index = nextVisible(from: 0)
@@ -632,16 +657,19 @@ final class ReviewModel {
         let decision: Decision?
         var bytes: Int64 = 0
         var quality: QualityMetrics?
+        var isEdited = false
+        var hasLocation = false
 
         var pixels: Int { asset.pixelWidth * asset.pixelHeight }
 
         var candidate: AutoMark.Candidate {
             AutoMark.Candidate(id: id, pixels: pixels, bytes: bytes, date: asset.creationDate,
-                               isFavorite: asset.isFavorite || decision?.kind == .favorite, quality: quality)
+                               isFavorite: asset.isFavorite || decision?.kind == .favorite, quality: quality,
+                               isEdited: isEdited, hasLocation: hasLocation)
         }
     }
 
-    /// Вікно «Схожі кадри» (пошук по всій вибірці).
+    /// Вкладка «Схожі кадри» (пошук по всій вибірці).
     let similarScan = SimilarScan()
 
     /// Позиції серії, до якої належить поточний кадр (≥ 2 кадри), інакше порожньо.
@@ -740,19 +768,21 @@ final class ReviewModel {
     func autoMarkSeries() {
         let candidates = seriesItems.map(\.candidate)
         let settings = similarScan.settings
-        seriesBestId = AutoMark.best(candidates, rule: settings.rule)?.id
-        seriesKeep = AutoMark.keep(candidates, rule: settings.rule, keepFavorites: settings.keepFavorites)
+        seriesBestId = AutoMark.best(candidates, rule: settings.rule, weights: settings.weights)?.id
+        seriesKeep = AutoMark.keep(candidates, rule: settings.rule, keepFavorites: settings.keepFavorites,
+                                   weights: settings.weights)
     }
 
     private func makeSeriesItem(_ asset: PHAsset) -> SeriesItem {
         let id = asset.localIdentifier
         return SeriesItem(id: id, asset: asset, decision: store.decision(for: id),
-                          bytes: LibraryService.fileSize(of: asset), quality: quality.metrics(for: id))
+                          bytes: LibraryService.fileSize(of: asset), quality: quality.metrics(for: id),
+                          isEdited: asset.hasAdjustments, hasLocation: asset.location != nil)
     }
 
     /// Дораховує якість кадрів серії, яких ще немає в кеші (для автовибору і порівняння).
     private func analyzeSeriesQuality() {
-        let missing = seriesItems.filter { $0.quality == nil }.map(\.asset)
+        let missing = seriesItems.filter { $0.quality?.faceCount == nil }.map(\.asset)
         guard !missing.isEmpty else { return }
         Task { [weak self] in
             for asset in missing {
@@ -797,10 +827,46 @@ final class ReviewModel {
     private static let scanConcurrency = 4
 
     func openSimilar() {
-        guard library.assets != nil else { return }
-        similarScan.isPresented = true
-        // Новий фільтр або бібліотека змінилась — шукаємо заново.
-        if similarScan.phase == .idle || similarScan.scannedKey != similarKey { startSimilarScan() }
+        guard library.assets != nil, !isPreparing else { return }
+        tab = .similar
+    }
+
+    private func tabChanged() {
+        switch tab {
+        case .similar:
+            stopPlayback()
+            isAlbumMenuPresented = false
+            decisionOnLeave = currentDecision?.kind
+            if similarScan.phase == .idle || similarScan.scannedFilter != filter { startSimilarScan() }
+        case .review:
+            // Поки були в «Схожих кадрах», поточне фото могло отримати рішення — тоді далі.
+            if let index, store.decision(for: ids[index])?.kind != decisionOnLeave, !isVisible(index) {
+                self.index = nextVisible(from: index)
+            }
+            show()
+        }
+    }
+
+    /// Бібліотека змінилась: інший фільтр — новий пошук, той самий (видалили чергу, зміни з iPhone) —
+    /// лише прибрати зниклі фото, не гублячи місце в списку.
+    private func similarLibraryChanged() {
+        guard similarScan.phase != .idle else { return }
+        if similarScan.scannedFilter != filter {
+            if tab == .similar { startSimilarScan() }
+        } else {
+            pruneSimilar(checking: similarScan.groups)
+        }
+    }
+
+    /// Прибирає зі списку схожих кадри з `groups`, яких уже немає в бібліотеці.
+    private func pruneSimilar(checking groups: [SimilarScan.Group]) {
+        let ids = groups.flatMap { $0.items.map(\.id) }
+        guard !ids.isEmpty else { return }
+        var gone = Set(ids)
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in
+            gone.remove(asset.localIdentifier)
+        }
+        if !gone.isEmpty { similarScan.prune(gone: gone) }
     }
 
     /// Шукає групи схожих фото в поточному фільтрі. Відбитки й оцінки якості кешуються,
@@ -809,7 +875,9 @@ final class ReviewModel {
         similarScan.task?.cancel()
         guard let fetch = library.assets else { return }
         let settings = similarScan.settings
-        similarScan.scannedKey = similarKey
+        similarScan.scannedFilter = filter
+        similarScan.generation += 1
+        similarScan.foundCount = 0
         similarScan.groups = []
         similarScan.selection = nil
         similarScan.phase = .scanning("Збираю фото…", nil)
@@ -817,8 +885,6 @@ final class ReviewModel {
             await self?.runSimilarScan(fetch, settings: settings)
         }
     }
-
-    private var similarKey: String { "\(library.version)|\(filter.summary)|\(filter.albumId ?? "")" }
 
     func cancelSimilarScan() {
         similarScan.task?.cancel()
@@ -874,31 +940,50 @@ final class ReviewModel {
             }
         }
 
-        // 4. Якість кадрів груп, яких ще немає в кеші (для автовибору).
-        let needQuality = members.joined().filter { quality.metrics(for: $0.localIdentifier) == nil }
-        await analyzeForScan(needQuality.map(AnalysisJob.asset), prints: false, title: "Оцінюю якість", report: reportSimilar)
+        // 4. Відбитки й оцінки всіх кадрів груп, яких ще немає в кеші (для автовибору).
+        let printed = await similarity.knownIds()
+        let unscored = members.joined().filter { asset in
+            let id = asset.localIdentifier
+            return !printed.contains(id) || quality.metrics(for: id)?.faceCount == nil
+        }
+        await analyzeForScan(unscored.map(AnalysisJob.asset), prints: true, title: "Оцінюю якість", report: reportSimilar)
+        guard !Task.isCancelled else { return }
+
+        // 5. Відстані всередині груп: чи прибраний кадр — той самий знімок, що й найкращий.
+        similarScan.phase = .scanning("Порівнюю кадри в групах…", nil)
+        let groupPairs = members.map { group in
+            let ids = group.map(\.localIdentifier)
+            return ids.indices.flatMap { i in
+                ids[(i + 1)...].map { CrossMatch.Pair(library: ids[i], folder: $0) }
+            }
+        }
+        let inGroup = await similarity.distances(Array(groupPairs.joined()))
         guard !Task.isCancelled else { return }
 
         similarScan.phase = .scanning("Рахую розміри…", nil)
         let flat = Array(members.joined())
-        let sizes: [Int64] = await Task.detached(priority: .userInitiated) {
-            flat.map { LibraryService.fileSize(of: $0) }
+        let facts: [(bytes: Int64, isEdited: Bool, hasLocation: Bool)] = await Task.detached(priority: .userInitiated) {
+            flat.map { (LibraryService.fileSize(of: $0), $0.hasAdjustments, $0.location != nil) }
         }.value
         guard !Task.isCancelled else { return }
 
         var offset = 0
         var groups: [SimilarScan.Group] = []
-        for group in members {
+        for (g, group) in members.enumerated() {
             let items = group.enumerated().map { k, asset in
                 let id = asset.localIdentifier
+                let fact = facts[offset + k]
                 return SeriesItem(id: id, asset: asset, decision: store.decision(for: id),
-                                  bytes: sizes[offset + k], quality: quality.metrics(for: id))
+                                  bytes: fact.bytes, quality: quality.metrics(for: id),
+                                  isEdited: fact.isEdited, hasLocation: fact.hasLocation)
             }
             offset += group.count
-            groups.append(SimilarScan.Group(id: items[0].id, items: items, keep: []))
+            let distances = groupPairs[g].reduce(into: [CrossMatch.Pair: Float]()) { $0[$1] = inGroup[$1] }
+            groups.append(SimilarScan.Group(id: items[0].id, items: items, keep: [], distances: distances))
         }
         similarScan.groups = groups
         similarScan.autoMarkAll()
+        similarScan.foundCount = groups.count
         similarScan.selection = groups.first?.id
         similarScan.phase = .done
         let ms = Int((ContinuousClock.now - started) / .milliseconds(1))
@@ -933,7 +1018,7 @@ final class ReviewModel {
     private func analyzeForScan(_ jobs: [AnalysisJob], prints: Bool, title: String,
                                 report: (String, Double?) -> Void) async {
         guard !jobs.isEmpty else { return }
-        let needQuality = Set(jobs.map(\.id).filter { quality.metrics(for: $0) == nil })
+        let needQuality = Set(jobs.map(\.id).filter { quality.metrics(for: $0)?.faceCount == nil })
         let total = jobs.count
         var done = 0
         report("\(title)… 0 із \(total.formatted())", 0)
@@ -975,31 +1060,49 @@ final class ReviewModel {
         qualityVersion += 1
     }
 
-    /// Записує рішення всіх груп однією дією (⌘Z): вибрані — «залишити», решта — у чергу.
-    func applySimilar() {
-        let groups = similarScan.groups
+    /// Записує рішення вибраних груп однією дією (⌘Z) і прибирає їх зі списку:
+    /// залишені — «залишити», решта — у чергу на видалення.
+    func confirmSimilar(_ groupIds: Set<SimilarScan.Group.ID>) {
+        guard similarScan.phase == .done else { return }
+        let groups = similarScan.groups.filter { groupIds.contains($0.id) }
         guard let first = groups.first?.items.first else { return }
+        // «Обране» могли поставити вже після пошуку — такі кадри в чергу не йдуть, крім ручного вибору.
+        let favorites = similarScan.settings.keepFavorites
+            ? favoriteIds(groups.filter { !$0.isEdited }.flatMap { $0.deleteItems.map(\.id) })
+            : []
         var decisions: [(Decision, wasFavorite: Bool?)] = []
+        var queuedCount = 0
+        var queuedSize: Int64 = 0
         let now = Date.now
         for group in groups {
             for item in group.items {
-                if group.keep.contains(item.id) {
-                    if item.decision?.kind == .favorite || item.decision?.kind == .keep { continue }
-                    decisions.append((Decision(assetId: item.id, kind: .keep, decidedAt: now), nil))
-                } else {
-                    if item.decision?.kind == .delete { continue }
-                    decisions.append((Decision(assetId: item.id, kind: .delete, decidedAt: now, bytes: item.bytes), nil))
+                let current = store.decision(for: item.id)?.kind
+                let kept = group.keep.contains(item.id) || favorites.contains(item.id)
+                guard let kind = SimilarReview.decision(kept: kept, current: current) else { continue }
+                if kind == .delete {
+                    queuedCount += 1
+                    queuedSize += item.bytes
                 }
+                decisions.append((Decision(assetId: item.id, kind: kind, decidedAt: now,
+                                           bytes: kind == .delete ? item.bytes : nil), nil))
             }
         }
-        commit(decisions, focusId: first.id)
-        log.info("similar: applied \(decisions.count, privacy: .public) decisions")
-        similarScan.groups = []
-        similarScan.selection = nil
-        similarScan.phase = .idle
-        similarScan.isPresented = false
-        if let index, !isVisible(index) { self.index = nextVisible(from: index) }
-        show()
+        let confirmation = SimilarScan.Confirmation(
+            generation: similarScan.generation, removed: similarScan.remove(groupIds),
+            queued: queuedCount, bytes: queuedSize
+        )
+        similarScan.record(confirmation)
+        commit(decisions, similar: confirmation, focusId: first.id)
+        log.info("similar: confirmed \(groups.count, privacy: .public) groups, \(queuedCount, privacy: .public) queued")
+    }
+
+    /// Які з цих фото зараз в обраному: у Photos чи за рішенням.
+    private func favoriteIds(_ ids: [String]) -> Set<String> {
+        var result = Set(ids.filter { store.decision(for: $0)?.kind == .favorite })
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil).enumerateObjects { asset, _, _ in
+            if asset.isFavorite { result.insert(asset.localIdentifier) }
+        }
+        return result
     }
 
     // MARK: - Порівняння з папкою
@@ -1183,7 +1286,7 @@ final class ReviewModel {
                 + group.folder.map { key in cache.fileByKey[key].map { AnalysisJob.file(key: key, url: $0.url) } }
         }
         .compactMap { $0 }
-        .filter { quality.metrics(for: $0.id) == nil }
+        .filter { quality.metrics(for: $0.id)?.faceCount == nil }
         await analyzeForScan(qualityJobs, prints: false, title: "Оцінюю якість", report: report)
         guard isCurrentFolderScan(generation) else { return }
 
