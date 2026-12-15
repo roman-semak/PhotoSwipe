@@ -61,6 +61,8 @@ enum KeyHelp {
             Item(keys: "A / ⇧A", action: "автовибір у групі / у всіх"),
             Item(keys: "C", action: "порівняти групу попарно"),
             Item(keys: "S", action: "пропустити групу"),
+            Item(keys: "⌫", action: "повернути останній записаний крок"),
+            Item(keys: "H", action: "останні 3 кроки: переглянути й повернути будь-який"),
             Item(keys: "⌘Z", action: "повернути записані групи"),
             Item(keys: "Esc або ⌘1", action: "назад до перегляду"),
         ]),

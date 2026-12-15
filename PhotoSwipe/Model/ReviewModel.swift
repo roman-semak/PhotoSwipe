@@ -407,7 +407,16 @@ final class ReviewModel {
     /// ⌘Z: повертає попередні рішення (або їх відсутність) і показує відповідний елемент.
     func undo() {
         guard let entry = undoStack.popLast() else { return }
+        revert(entry)
+    }
 
+    /// Повертає один із останніх кроків «Схожих кадрів» (не обовʼязково найновіший), не чіпаючи решти.
+    func undoSimilarStep(_ id: UUID) {
+        guard let position = undoStack.lastIndex(where: { $0.similar?.id == id }) else { return }
+        revert(undoStack.remove(at: position))
+    }
+
+    private func revert(_ entry: UndoEntry) {
         for change in entry.changes {
             adjustCounters(removing: store.decision(for: change.assetId), adding: change.previous)
             if let wasFavorite = change.wasFavorite {
@@ -877,6 +886,7 @@ final class ReviewModel {
         let settings = similarScan.settings
         similarScan.scannedFilter = filter
         similarScan.generation += 1
+        similarScan.resetHistory()
         similarScan.foundCount = 0
         similarScan.groups = []
         similarScan.selection = nil

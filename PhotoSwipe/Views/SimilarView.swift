@@ -9,6 +9,7 @@ struct SimilarView: View {
     @State private var comparingGroupId: SimilarScan.Group.ID?
     @State private var pendingBatch: Batch?
     @State private var showsWeights = false
+    @State private var showsSteps = false
     @FocusState private var isFocused: Bool
 
     private var scan: SimilarScan { model.similarScan }
@@ -62,6 +63,7 @@ struct SimilarView: View {
         .onChange(of: model.isQueuePresented) { _, shown in if !shown { isFocused = true } }
         .onChange(of: model.isHelpPresented) { _, shown in if !shown { isFocused = true } }
         .onChange(of: showsWeights) { _, shown in if !shown { isFocused = true } }
+        .onChange(of: showsSteps) { _, shown in if !shown { isFocused = true } }
         .alert(pendingBatch?.title ?? "", isPresented: Binding(
             get: { pendingBatch != nil },
             set: { if !$0 { pendingBatch = nil } }
@@ -96,6 +98,9 @@ struct SimilarView: View {
         case .return, .rightArrow:
             confirmSelected()
             return .handled
+        case .delete:
+            stepBack()
+            return .handled
         case .escape:
             model.tab = .review
             return .handled
@@ -113,6 +118,8 @@ struct SimilarView: View {
             comparingGroupId = scan.selectedGroup?.id
         case "s", "і", "ы":
             if let id = scan.selection { scan.dismiss(groupId: id) }
+        case "h", "р":
+            if !scan.history.isEmpty { showsSteps = true }
         case "?", ",":
             model.isHelpPresented = true
         default:
@@ -123,6 +130,11 @@ struct SimilarView: View {
 
     private func confirmSelected() {
         if let id = scan.selectedGroup?.id { model.confirmSimilar([id]) }
+    }
+
+    /// ⌫: повертає останній записаний крок у список; ще раз — той, що перед ним.
+    private func stepBack() {
+        if let step = scan.recentSteps.first { model.undoSimilarStep(step.id) }
     }
 
     // MARK: - Налаштування пошуку
@@ -137,6 +149,16 @@ struct SimilarView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Кроки назад (\(scan.recentSteps.count))…") { showsSteps = true }
+                    .disabled(scan.recentSteps.isEmpty)
+                    .help("Переглянути й повернути до трьох останніх записаних кроків (H; ⌫ — повернути останній)")
+                    .popover(isPresented: $showsSteps, arrowEdge: .bottom) {
+                        StepsHistory(steps: scan.recentSteps) { id in
+                            showsSteps = false
+                            model.undoSimilarStep(id)
+                        }
+                        .environment(model)
+                    }
                 Text(model.filter.summary)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -279,7 +301,7 @@ struct SimilarView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Залишилось груп: \(scan.groups.count.formatted()) · цим заходом розібрано \(scan.confirmedGroups.formatted()), у чергу \(scan.confirmedQueued.formatted()) (\(scan.confirmedBytes.formatted(.byteCount(style: .file))))")
                     .monospacedDigit()
-                Text("↩ або → — записати групу й далі · ↑↓ — гортати · S — пропустити · ⌘Z — назад")
+                Text("↩ або → — записати групу й далі · ↑↓ — гортати · S — пропустити · ⌫ — крок назад · H — останні кроки")
                     .foregroundStyle(.secondary)
             }
             .lineLimit(1)
@@ -332,6 +354,104 @@ private struct WeightsEditor: View {
             }
         }
         .padding(16)
+    }
+}
+
+/// Останні записані кроки: що лишилось, що пішло в чергу, і кнопка повернути кожен у список.
+private struct StepsHistory: View {
+    let steps: [SimilarScan.Confirmation]
+    let onRevert: (UUID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Останні кроки").font(.headline)
+            if steps.isEmpty {
+                Text("Ще нічого не записано.").foregroundStyle(.secondary)
+            }
+            ForEach(Array(steps.enumerated()), id: \.element.id) { offset, step in
+                if offset > 0 { Divider() }
+                StepRow(step: step, number: offset + 1) { onRevert(step.id) }
+            }
+            Text("Повернена група стає вибраною у списку з тим самим вибором, що був; решту кроків це не чіпає. Усе записане ще можна скасувати й через ⌘Z.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 440)
+    }
+}
+
+private struct StepRow: View {
+    let step: SimilarScan.Confirmation
+    let number: Int
+    let onRevert: () -> Void
+
+    private static let thumbLimit = 6
+
+    private var groups: [SimilarScan.Group] { step.removed.map(\.group) }
+    private var frames: Int { groups.reduce(0) { $0 + $1.items.count } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(number == 1 ? "Останній крок" : "Крок −\(number)").font(.subheadline.bold())
+                    Text(summary).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Повернути") { onRevert() }
+            }
+            HStack(spacing: 6) {
+                ForEach(thumbs) { thumb in
+                    ThumbView(asset: thumb.asset, side: 120)
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(alignment: .bottomTrailing) { badge(queued: thumb.queued) }
+                }
+                if hiddenCount > 0 {
+                    Text("+\(hiddenCount.formatted())").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var summary: String {
+        let queued = "у чергу \(step.queued.formatted()) (\(step.bytes.formatted(.byteCount(style: .file))))"
+        if groups.count == 1, let group = groups.first {
+            let date = group.date?.formatted(date: .abbreviated, time: .shortened) ?? "Без дати"
+            return "\(date) · \(frames) кадрів · \(queued)"
+        }
+        return "Груп: \(groups.count.formatted()) · \(frames.formatted()) кадрів · \(queued)"
+    }
+
+    /// Одна група — всі її кадри з позначкою «залишено / у чергу»; пакет — обкладинки груп.
+    private var thumbs: [Thumb] {
+        if let group = groups.first, groups.count == 1 {
+            return group.items.prefix(Self.thumbLimit).map { Thumb(asset: $0.asset, queued: !group.keep.contains($0.id)) }
+        }
+        return groups.prefix(Self.thumbLimit).map { group in
+            Thumb(asset: (group.items.first { $0.id == group.bestId } ?? group.items[0]).asset, queued: nil)
+        }
+    }
+
+    private struct Thumb: Identifiable {
+        let asset: PHAsset
+        let queued: Bool?
+        var id: String { asset.localIdentifier }
+    }
+
+    private var hiddenCount: Int {
+        (groups.count == 1 ? frames : groups.count) - Self.thumbLimit
+    }
+
+    @ViewBuilder
+    private func badge(queued: Bool?) -> some View {
+        if let queued {
+            Image(systemName: queued ? "trash.circle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(.white, queued ? Color.red : Color.green)
+                .padding(2)
+        }
     }
 }
 
