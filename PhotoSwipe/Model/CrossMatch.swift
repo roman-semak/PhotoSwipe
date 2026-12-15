@@ -178,7 +178,7 @@ enum CrossMatch {
         case .folder where !folder.isEmpty: pool = folder
         default: pool = library + folder
         }
-        let best = AutoMark.best(pool, rule: rule)?.id
+        let best = AutoMark.best(pool, rule: rule, weights: .crossSource)?.id
         var keep = Set<String>()
         if let best { keep.insert(best) }
         if keepFavorites { keep.formUnion(library.filter(\.isFavorite).map(\.id)) }

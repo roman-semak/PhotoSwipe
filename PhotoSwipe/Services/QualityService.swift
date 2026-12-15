@@ -70,7 +70,7 @@ final class QualityService {
     func analyze(_ asset: PHAsset) async -> QualityMetrics? {
         guard asset.mediaType == .image else { return nil }
         let id = asset.localIdentifier
-        if let known = metrics(for: id) { return known }
+        if let known = metrics(for: id), known.faceCount != nil { return known }
         guard let image = await ImageLoader.analysisImage(for: asset) else { return nil }
         let metrics = await QualityAnalyzer.analyze(image)
         log.debug("quality \(id, privacy: .public): sharp \(metrics.sharpness, privacy: .public) luma \(metrics.meanLuma, privacy: .public) clip \(metrics.clippedHigh, privacy: .public) aes \(metrics.aesthetics ?? .nan, privacy: .public)")
@@ -127,12 +127,13 @@ final class QualityService {
     }
 }
 
-/// Обчислення метрик: різкість (дисперсія лапласіана), яскравість, пересвітка, естетика Vision.
+/// Обчислення метрик: різкість (дисперсія лапласіана), яскравість, пересвітка, естетика й обличчя (Vision).
 enum QualityAnalyzer {
     static let side = 512
 
     static func analyze(_ image: CGImage) async -> QualityMetrics {
         var metrics = measure(image)
+        measureFaces(image, into: &metrics)
         if #available(macOS 15.0, *) {
             if let observation = try? await CalculateImageAestheticsScoresRequest().perform(on: image) {
                 metrics.aesthetics = Double(observation.overallScore)
@@ -140,6 +141,22 @@ enum QualityAnalyzer {
             }
         }
         return metrics
+    }
+
+    /// Кількість облич і середня якість їх знімка (різкість, очі, вираз, світло).
+    private static func measureFaces(_ image: CGImage, into metrics: inout QualityMetrics) {
+        let request = VNDetectFaceCaptureQualityRequest()
+        do {
+            try VNImageRequestHandler(cgImage: image).perform([request])
+        } catch {
+            // Скасований аналіз повториться, непридатне для Vision фото — ні.
+            if !Task.isCancelled { metrics.faceCount = 0 }
+            return
+        }
+        let faces = request.results ?? []
+        let qualities = faces.compactMap(\.faceCaptureQuality)
+        metrics.faceCount = faces.count
+        metrics.faceQuality = qualities.isEmpty ? nil : Double(qualities.reduce(0, +)) / Double(qualities.count)
     }
 
     /// Яскравість і різкість на сірій копії не більше 512 px.

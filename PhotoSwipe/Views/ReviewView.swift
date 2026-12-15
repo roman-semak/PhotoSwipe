@@ -13,58 +13,38 @@ struct ReviewView: View {
             FilterSidebar()
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
         } detail: {
-            VStack(spacing: 0) {
-                Group {
-                    if model.isPreparing {
-                        ProgressView(model.preparingText)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if model.count == 0 {
-                        ContentUnavailableView("Нічого не знайдено", systemImage: "photo.on.rectangle",
-                                               description: Text("Змініть фільтр на бічній панелі."))
-                    } else if model.index == nil {
-                        ContentUnavailableView(
-                            "Усе переглянуто",
-                            systemImage: "checkmark.seal",
-                            description: Text("Вимкніть «Приховати переглянуті», щоб переглянути рішення ще раз, або натисніть ⌘Z.")
-                        )
-                    } else {
-                        AssetView(model: model)
-                    }
+            Group {
+                switch model.tab {
+                case .review: reviewPane
+                case .similar: SimilarView()
                 }
-                .contentShape(Rectangle())
-                .simultaneousGesture(TapGesture().onEnded { isFocused = true })
-                if !model.isPreparing, model.index != nil {
-                    FilmstripView(model: model)
-                }
-                StatusBar(model: model)
             }
-            .focusable()
-            .focusEffectDisabled()
-            .focused($isFocused)
-            .onAppear { isFocused = true }
-            .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
             .toolbar {
-                Button {
-                    model.openSimilar()
-                } label: {
-                    Label("Схожі кадри", systemImage: "square.stack.3d.down.right")
+                ToolbarItem(placement: .principal) {
+                    Picker("Вкладка", selection: $model.tab) {
+                        Text("Перегляд").tag(ReviewModel.Tab.review)
+                        Text("Схожі кадри").tag(ReviewModel.Tab.similar)
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Перегляд (⌘1) · Схожі кадри (⌘2, D)")
+                    .disabled(model.isPreparing)
                 }
-                .help("Схожі кадри по всьому фільтру (D, ⌘⇧D)")
-                .disabled(model.isPreparing)
-                Button {
-                    model.isStatsPresented = true
-                } label: {
-                    Label("Статистика", systemImage: "chart.bar.xaxis")
+                ToolbarItemGroup {
+                    Button {
+                        model.isStatsPresented = true
+                    } label: {
+                        Label("Статистика", systemImage: "chart.bar.xaxis")
+                    }
+                    .help("Статистика (⌘⇧S)")
+                    Button {
+                        model.openQueue()
+                    } label: {
+                        Label("Черга (\(model.queueCount.formatted()))", systemImage: "trash")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .help("Черга на видалення (⌘⌫)")
+                    .disabled(model.isPreparing)
                 }
-                .help("Статистика (⌘⇧S)")
-                Button {
-                    model.openQueue()
-                } label: {
-                    Label("Черга (\(model.queueCount.formatted()))", systemImage: "trash")
-                        .labelStyle(.titleAndIcon)
-                }
-                .help("Черга на видалення (⌘⌫)")
-                .disabled(model.isPreparing)
             }
         }
         // Після зміни фільтра клавіші знову керують переглядом, а не панеллю.
@@ -75,13 +55,6 @@ struct ReviewView: View {
         }
         .sheet(isPresented: $model.isSeriesPresented, onDismiss: { isFocused = true }) {
             SeriesView()
-        }
-        .sheet(isPresented: Binding(get: { model.similarScan.isPresented },
-                                    set: { model.similarScan.isPresented = $0 }), onDismiss: {
-            model.cancelSimilarScan()
-            isFocused = true
-        }) {
-            SimilarView()
         }
         .sheet(isPresented: Binding(get: { model.folderCompare.isPresented },
                                     set: { model.folderCompare.isPresented = $0 }), onDismiss: {
@@ -104,6 +77,39 @@ struct ReviewView: View {
             NSApp.dockTile.badgeLabel = count > 0 ? count.formatted() : nil
         }
         .task(id: model.library.version) { await model.rebuild() }
+    }
+
+    private var reviewPane: some View {
+        VStack(spacing: 0) {
+            Group {
+                if model.isPreparing {
+                    ProgressView(model.preparingText)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if model.count == 0 {
+                    ContentUnavailableView("Нічого не знайдено", systemImage: "photo.on.rectangle",
+                                           description: Text("Змініть фільтр на бічній панелі."))
+                } else if model.index == nil {
+                    ContentUnavailableView(
+                        "Усе переглянуто",
+                        systemImage: "checkmark.seal",
+                        description: Text("Вимкніть «Приховати переглянуті», щоб переглянути рішення ще раз, або натисніть ⌘Z.")
+                    )
+                } else {
+                    AssetView(model: model)
+                }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { isFocused = true })
+            if !model.isPreparing, model.index != nil {
+                FilmstripView(model: model)
+            }
+            StatusBar(model: model)
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .onAppear { isFocused = true }
+        .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
     }
 
     /// ← → гортають (з автоповтором). Рішення (зокрема «залишити» на →) — лише натискання

@@ -54,6 +54,7 @@ targets:
       - path: PhotoSwipe/Model/QualityMetrics.swift
       - path: PhotoSwipe/Model/SessionStats.swift
       - path: PhotoSwipe/Model/SimilarGrouping.swift
+      - path: PhotoSwipe/Model/SimilarReview.swift
       - path: PhotoSwipe/Services/DecisionStore.swift
       - path: PhotoSwipe/Services/FolderService.swift
     settings:

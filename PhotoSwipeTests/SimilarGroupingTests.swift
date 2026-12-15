@@ -52,6 +52,6 @@ struct SimilarGroupingTests {
         let decoded = try JSONDecoder().decode(SimilarGrouping.Settings.self, from: Data(#"{"level":"future"}"#.utf8))
         #expect(decoded.level == .normal)
         #expect(decoded.window == 300)
-        #expect(decoded.rule == .quality)
+        #expect(decoded.rule == .smart)
     }
 }

@@ -88,6 +88,23 @@ struct MetaLine: View {
     }
 }
 
+/// Підписи комбінованої оцінки під кадрами групи: «оцінка 62 · менш різке».
+struct ScoreLabels {
+    let scores: [String: AutoMark.Score]
+    let bestId: String?
+    let settings: SimilarGrouping.Settings
+
+    /// nil, якщо автовибір не комбінований.
+    func text(_ id: String) -> String? {
+        guard settings.rule == .smart, let score = scores[id] else { return nil }
+        var text = "оцінка \(Int(score.value.rounded()))"
+        if id != bestId, let bestId, let best = scores[bestId] {
+            text += " · " + AutoMark.drawback(score, against: best, weights: settings.weights)
+        }
+        return text
+    }
+}
+
 /// Кадр у сітці серії чи групи схожих: клік — залишити / прибрати.
 struct PickCell: View {
     @Environment(ReviewModel.self) private var model
@@ -95,6 +112,7 @@ struct PickCell: View {
     let isKept: Bool
     var isBest = false
     let best: GroupBest
+    var scoreText: String?
     @State private var image: NSImage?
     @State private var requestID: PHImageRequestID?
 
@@ -103,6 +121,13 @@ struct PickCell: View {
             thumbnail
             MetaLine(item: item, best: best, showsTime: true)
                 .padding(.horizontal, 2)
+            if let scoreText {
+                Text(scoreText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(isBest ? Color.green : Color.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 2)
+            }
         }
         .contentShape(Rectangle())
     }
@@ -139,7 +164,8 @@ struct PickCell: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                if let decision = item.decision {
+                // Чинне рішення: знімок у `item` міг застаріти, поки група чекала розбору.
+                if let decision = model.decision(forAssetId: item.id) {
                     Label(decision.kind.title, systemImage: decision.kind.icon)
                         .font(.caption2.weight(.medium))
                         .padding(.horizontal, 6)

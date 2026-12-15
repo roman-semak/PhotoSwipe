@@ -45,10 +45,16 @@ struct SeriesView: View {
             Divider()
             ScrollView {
                 let best = GroupBest(model.seriesItems)
+                let settings = model.similarScan.settings
+                let scores = ScoreLabels(
+                    scores: AutoMark.scores(model.seriesItems.map(\.candidate), weights: settings.weights),
+                    bestId: model.seriesBestId, settings: settings
+                )
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 12) {
                     ForEach(model.seriesItems) { item in
                         PickCell(item: item, isKept: model.seriesKeep.contains(item.id),
-                                 isBest: item.id == model.seriesBestId, best: best)
+                                 isBest: item.id == model.seriesBestId, best: best,
+                                 scoreText: scores.text(item.id))
                             .onTapGesture { model.toggleSeriesKeep(item.id) }
                     }
                 }
