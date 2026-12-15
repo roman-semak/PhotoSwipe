@@ -39,7 +39,8 @@ final class SimilarScan {
     }
 
     /// Підтверджені групи: щоб ⌘Z повернув їх у список і відкотив лічильники.
-    struct Confirmation {
+    struct Confirmation: Identifiable {
+        let id = UUID()
         let generation: Int
         let removed: [Removed]
         let queued: Int
@@ -69,6 +70,11 @@ final class SimilarScan {
     var scannedCount = 0
     /// Скільки груп знайшов останній пошук.
     var foundCount = 0
+    /// Підтверджені кроки цього пошуку (найновіший останній): з них можна повернути будь-який із останніх.
+    private(set) var history: [Confirmation] = []
+    /// Скільки останніх кроків показує «Кроки назад».
+    static let visibleSteps = 3
+    private static let historyLimit = 20
     /// Розібрано за цей запуск застосунку.
     private(set) var confirmedGroups = 0
     private(set) var confirmedQueued = 0
@@ -87,6 +93,9 @@ final class SimilarScan {
     var isScanning: Bool {
         if case .scanning = phase { true } else { false }
     }
+
+    /// Останні кроки, найновіший першим.
+    var recentSteps: [Confirmation] { Array(history.suffix(Self.visibleSteps).reversed()) }
 
     var selectedIndex: Int? {
         selection.flatMap { id in groups.firstIndex { $0.id == id } }
@@ -151,13 +160,19 @@ final class SimilarScan {
         confirmedGroups += confirmation.removed.count
         confirmedQueued += confirmation.queued
         confirmedBytes += confirmation.bytes
+        history.append(confirmation)
+        if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
     }
+
+    /// Новий пошук: кроки старого вже не можна повернути в список.
+    func resetHistory() { history = [] }
 
     /// ⌘Z: лічильники назад, а групи — на свої місця (якщо пошук той самий).
     func restore(_ confirmation: Confirmation) {
         confirmedGroups -= confirmation.removed.count
         confirmedQueued -= confirmation.queued
         confirmedBytes -= confirmation.bytes
+        history.removeAll { $0.id == confirmation.id }
         guard confirmation.generation == generation, phase == .done else { return }
         var result = groups
         for removed in confirmation.removed {
